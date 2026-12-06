@@ -9,10 +9,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.nio.file.Path;
 import java.sql.Connection;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import me.skerik.justlogs.model.Action;
 import me.skerik.justlogs.model.Actor;
 import me.skerik.justlogs.model.ChatRecord;
+import me.skerik.justlogs.model.Category;
 import me.skerik.justlogs.model.CommandRecord;
 import me.skerik.justlogs.model.EntityEntry;
 import me.skerik.justlogs.model.EntityRecord;
@@ -87,6 +89,27 @@ class NewStoresTest {
         QueryCompiler.Page kw = compiler.lookup(conn, q("k:diamond r:#global"), Origin.NONE, null, 10);
         assertEquals(2, kw.rows().size());
         assertEquals(2, compiler.count(conn, q("k:diamond r:#global"), Origin.NONE, 100));
+    }
+
+    @Test
+    void unionCursorOrdersSameSecondAndSameIdAcrossCategories() throws Exception {
+        TextStore texts = new TextStore();
+        texts.insertChat(conn, ids, List.of(new ChatRecord(99_900, NOTCH, "world", 0, 64, 0, "chat one"),
+                new ChatRecord(99_900, NOTCH, "world", 0, 64, 0, "chat two")));
+        texts.insertCommand(conn, ids, List.of(new CommandRecord(99_900, NOTCH, "world", 0, 64, 0, "/one"),
+                new CommandRecord(99_900, NOTCH, "world", 0, 64, 0, "/two")));
+        var query = q("a:chat,command r:#global");
+        QueryCompiler.Cursor cursor = null;
+        for (String expected : List.of("/two", "/one", "chat two", "chat one")) {
+            var page = compiler.lookup(conn, query, Origin.NONE, cursor, 1);
+            assertEquals(expected, assertInstanceOf(TextEntry.class, page.rows().getFirst()).message());
+            cursor = page.next();
+        }
+        assertNull(cursor);
+        assertEquals(Map.of(Category.CHAT, 2, Category.COMMAND, 2),
+                compiler.countsByCategory(conn, query, Origin.NONE, 10));
+        assertEquals(Map.of(Category.CHAT, 1, Category.COMMAND, 1),
+                compiler.countsByCategory(conn, query, Origin.NONE, 1));
     }
 
     @Test

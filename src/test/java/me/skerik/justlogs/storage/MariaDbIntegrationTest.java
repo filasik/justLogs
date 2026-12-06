@@ -14,6 +14,9 @@ import java.util.logging.Logger;
 import me.skerik.justlogs.model.Action;
 import me.skerik.justlogs.model.Actor;
 import me.skerik.justlogs.model.BlockRecord;
+import me.skerik.justlogs.model.ChatRecord;
+import me.skerik.justlogs.model.CommandRecord;
+import me.skerik.justlogs.model.ContainerRecord;
 import me.skerik.justlogs.queue.BatchWriter;
 import me.skerik.justlogs.queue.LogQueue;
 import me.skerik.justlogs.query.LogQuery;
@@ -99,8 +102,34 @@ class MariaDbIntegrationTest {
                 var page2 = compiler.lookup(c, all, Origin.NONE, page.next(), 100);
                 assertTrue(page2.rows().get(0).id() < page.rows().get(99).id(), "keyset paging continues below the cursor");
                 assertEquals("oak_stairs", compiler.lookup(c, QueryParser.parse("b:oak_stairs", NOW, QueryParser.NO_TAGS, 0), Origin.NONE, null, 1).rows().get(0) instanceof me.skerik.justlogs.model.BlockEntry be ? be.newMaterial() : "");
+                TextStore texts = new TextStore();
+                texts.insertChat(c, ids, List.of(new ChatRecord((int) NOW, notch, "world", 0, 64, 0,
+                        "PŘÍLIŠ ŽLUŤOUČKÝ diamond 100%_!")));
+                texts.insertCommand(c, ids, List.of(new CommandRecord((int) NOW, notch, "world", 0, 64, 0,
+                        "/say diamant 100XY!")));
+                assertEquals(1, compiler.count(c, keyword("diamond"), Origin.NONE, 100));
+                assertEquals(1, compiler.count(c, keyword("ŘÍ"), Origin.NONE, 100));
+                assertEquals(1, compiler.count(c, keyword("\"příliš žluťoučký\""), Origin.NONE, 100));
+                assertEquals(1, compiler.lookup(c, keyword("%_!"), Origin.NONE, null, 100).rows().size());
+                // Multi-category UNION ALL paging and item_data deduplication on MariaDB
+                var union = compiler.lookup(c, QueryParser.parse("a:chat,command r:#global", NOW, QueryParser.NO_TAGS, 0),
+                        Origin.NONE, null, 1);
+                assertEquals(1, union.rows().size());
+                assertTrue(union.next() != null);
+                var union2 = compiler.lookup(c, QueryParser.parse("a:chat,command r:#global", NOW, QueryParser.NO_TAGS, 0),
+                        Origin.NONE, union.next(), 1);
+                assertEquals(1, union2.rows().size());
+                byte[] nbt = {1, 2, 3, 4};
+                new ContainerStore().insert(c, ids, List.of(
+                        new ContainerRecord((int) NOW, notch, Action.DEPOSIT, "world", 5, 64, 5, "chest", "diamond_sword", 1, nbt),
+                        new ContainerRecord((int) NOW + 1, notch, Action.WITHDRAW, "world", 5, 64, 5, "chest", "diamond_sword", 1, nbt)));
+                assertEquals(1, count(c, "jl_item_data"));
             }
         }
+    }
+
+    private static LogQuery keyword(String token) throws me.skerik.justlogs.query.QuerySyntaxException {
+        return QueryParser.parse("k:" + token + " r:#global", NOW, QueryParser.NO_TAGS, 3_600);
     }
 
     private static long count(Connection c, String table) throws Exception {

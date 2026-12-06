@@ -38,6 +38,9 @@ permissions:
   justlogs.lookup.session:
     description: Look up player login/logout sessions (a:session)
     default: op
+  justlogs.lookup.ip:
+    description: See raw IP addresses in lookup when raw IP logging is enabled
+    default: false
   justlogs.lookup.entity:
     description: Look up entity kills, deaths, hanging and vehicle events (a:entity)
     default: op

@@ -49,7 +49,7 @@ public final class Context {
         this.ids = ids;
         this.queue = queue;
         this.writer = writer;
-        this.compiler = new QueryCompiler(ids);
+        this.compiler = new QueryCompiler(ids, settings.storage().sqliteFulltext());
         this.secrets = secrets;
         this.schemaVersion = schemaVersion;
         update(settings, messages);

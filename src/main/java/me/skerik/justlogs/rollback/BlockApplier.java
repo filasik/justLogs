@@ -7,7 +7,6 @@ import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicInteger;
 import me.skerik.justlogs.Scheduler;
-import me.skerik.justlogs.listener.Containers;
 import org.bukkit.Bukkit;
 import org.bukkit.Material;
 import org.bukkit.World;
@@ -55,7 +54,7 @@ public final class BlockApplier {
         Block block = world.getBlockAt(c.x(), c.y(), c.z());
         block.setBlockData(data, false);
         changed.incrementAndGet();
-        if (c.nbt() != null) Containers.restore(block, c.nbt());
+        if (c.nbt() != null) BlockSnapshots.restore(block, c.nbt());
     }
 
     static BlockData blockData(RollbackPlan.Change c, Map<String, BlockData> cache) {

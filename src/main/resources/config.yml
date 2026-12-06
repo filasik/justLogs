@@ -7,7 +7,7 @@
 # Config format version. Do not change: when you update the plugin, options that are new in the
 # newer version are added to this file automatically (your values stay, a backup is saved first).
 # (Developer: raise this number whenever you add a key, and add the key with its comment here.)
-config-version: 7
+config-version: 8
 
 # Language of all player-facing messages: en, cs.
 # The files plugins/JustLogs/messages_<locale>.yml are yours to edit; missing keys fall back to the built-in text.
@@ -57,25 +57,28 @@ logging:
   entity-changes: true
   # Items put into and taken out of chests, barrels, shulker boxes, hoppers, furnaces, ... (a:container). Broken chests also
   # keep their contents so a rollback can put them back.
+  # Also logs bookshelves, pots, lecterns, jukeboxes, item frames and armor stands.
   containers: true
-  # Sign text edits (who wrote what on which side). Look up with a:sign. Not part of rollback yet.
+  # Sign placements, breaks and text edits on both sides (a:sign). Broken signs keep their text, color, glow and wax on rollback.
   signs: true
   # Player chat messages (a:chat, search text with k:)
   chat: true
-  # Commands executed by players (a:command). Passwords in /login, /register, /2fa, ... are always redacted.
+  # Player, console and RCON commands (a:command). Authentication and private message arguments are redacted.
   commands: true
-  # Commands never logged at all (without leading slash, e.g. [msg, tell])
+  # Commands never logged at all. Bare names cover all namespaces; plugin:name matches a specific namespace.
   command-blacklist: []
   # Player join and quit events (a:session, +session, -session) with HMAC-hashed IP
   sessions: true
-  # Store plain IP addresses in addition to the HMAC hash (false by default for privacy)
+  # Store plain IP addresses in addition to the HMAC hash. Viewing them requires justlogs.lookup.ip.
   log-raw-ip: false
-  # Doors, buttons, levers, pressure plates, note blocks and bells (a:click, debounced per player/block)
+  # Doors, buttons, levers, pressure plates, note blocks, bells and container opens (a:click, debounced per player/block)
   interactions: true
-  # Items dropped on the ground (a:drop), picked up (a:pickup) and crafted (a:craft)
+  # Items dropped on the ground (a:drop), dropped on death (a:death-drop), picked up (a:pickup) and crafted (a:craft)
   item-drops: true
   item-pickups: false
   item-crafts: false
+  # Hopper transfers and pickups (u:#hopper a:container). Off by default because automation can be noisy.
+  hoppers: false
   # Entity kills, player deaths, item frames/paintings and vehicles (a:entity, a:kill)
   entity-kills: true
   player-deaths: true
@@ -133,6 +136,8 @@ storage:
     file: justlogs.db
     # Concurrent database connections (writes are serialized by SQLite anyway)
     pool-size: 3
+    # Use the SQLite full-text index for keyword lookups. Changing this requires a restart.
+    fulltext: true
   mariadb:
     host: localhost
     port: 3306

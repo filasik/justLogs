@@ -43,6 +43,7 @@ See [Inspector and Lookup](Inspector-and-Lookup) and [Rollback and Restore](Roll
 | `justlogs.lookup.chat` | op | Look up chat messages (`a:chat`) |
 | `justlogs.lookup.command` | op | Look up executed commands (`a:command`) |
 | `justlogs.lookup.session` | op | Look up player login/logout sessions (`a:session`) |
+| `justlogs.lookup.ip` | false | See raw addresses if `logging.log-raw-ip` is enabled |
 | `justlogs.lookup.entity` | op | Look up entity kills, deaths, hanging and vehicle events (`a:entity`) |
 | `justlogs.lookup.item` | op | Look up dropped, picked up and crafted items (`a:item`) |
 | `justlogs.lookup.interact` | op | Look up block interactions (`a:click`) |

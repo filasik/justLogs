@@ -17,6 +17,7 @@ import me.skerik.justlogs.model.Actor;
 import me.skerik.justlogs.model.BlockEntry;
 import me.skerik.justlogs.model.Category;
 import me.skerik.justlogs.model.ContainerEntry;
+import me.skerik.justlogs.model.SignEntry;
 import me.skerik.justlogs.query.LogQuery;
 import me.skerik.justlogs.query.Origin;
 import me.skerik.justlogs.query.QueryParser;
@@ -51,17 +52,8 @@ public final class RollbackService {
     private record Done(ApplyResult result, long ms) {
     }
 
-    /** Rows loaded for a new rollback: block rows with their tile entity snapshots, or container rows. */
-    private record Loaded(List<BlockEntry> blocks, Map<Long, byte[]> nbt, List<ContainerEntry> containers) {
-
-        int size() {
-            return blocks.size() + containers.size();
-        }
-
-        Plan plan(boolean restore) {
-            return containers.isEmpty() && blocks.isEmpty() ? RollbackPlan.build(List.of(), restore)
-                    : !containers.isEmpty() ? ContainerPlan.build(containers, restore) : RollbackPlan.build(blocks, restore, nbt);
-        }
+    /** The number of matching rows and their plan, if within the configured limit. */
+    private record Loaded(int size, @Nullable Plan plan) {
     }
 
     private final BlockStore blockStore = new BlockStore();
@@ -97,21 +89,26 @@ public final class RollbackService {
             return;
         }
         Category cat = QueryCompiler.categoryOf(query);
-        if (cat == Category.CONTAINER && query.has(LogQuery.Flag.PREVIEW)) {
+        if (cat != Category.BLOCK && query.has(LogQuery.Flag.PREVIEW)) {
             sender.sendMessage(m.get("rollback.preview-blocks-only"));
             return;
         }
-        sender.sendMessage(m.get("rollback.planning"));
+        if (!query.has(LogQuery.Flag.SILENT)) sender.sendMessage(m.get("rollback.planning"));
         int maxRows = ctx.settings().rollback().maxRows();
         ctx.writer.flushAll()
                 .thenCompose(v -> ctx.db.supply(c -> {
                     try {
                         if (cat == Category.CONTAINER) {
-                            return new Loaded(List.of(), Map.of(), ctx.compiler.forContainerChange(c, query, origin, restore, maxRows));
+                            List<ContainerEntry> rows = ctx.compiler.forContainerChange(c, query, origin, restore, maxRows);
+                            return new Loaded(rows.size(), rows.size() > maxRows ? null : ContainerPlan.build(rows, restore));
+                        }
+                        if (cat == Category.SIGN) {
+                            List<SignEntry> rows = ctx.compiler.forSignChange(c, query, origin, restore, maxRows);
+                            return new Loaded(rows.size(), rows.size() > maxRows ? null : SignPlan.build(rows, restore));
                         }
                         List<BlockEntry> rows = ctx.compiler.forChange(c, query, origin, restore, maxRows);
-                        Map<Long, byte[]> nbt = rows.size() > maxRows ? Map.of() : blockStore.nbtFor(c, rows);
-                        return new Loaded(rows, nbt, List.of());
+                        return new Loaded(rows.size(), rows.size() > maxRows ? null
+                                : RollbackPlan.build(rows, restore, blockStore.nbtFor(c, rows)));
                     } catch (QuerySyntaxException e) {
                         throw new IllegalArgumentException(e); // unwrapped again in failed()
                     }
@@ -129,7 +126,7 @@ public final class RollbackService {
                         send(sender, m.get("rollback.nothing", Messages.text("query", query.canonical())));
                         return;
                     }
-                    plannedFromQuery(sender, loaded.plan(restore), restore, query);
+                    plannedFromQuery(sender, java.util.Objects.requireNonNull(loaded.plan()), restore, query);
                 });
     }
 
@@ -149,12 +146,15 @@ public final class RollbackService {
                     // Undoing a restore rolls back, undoing a rollback restores
                     boolean restore = !last.restores();
                     Plan plan;
-                    if (last.containers()) {
-                        plan = ContainerPlan.build(containerStore.rowsOf(c, last.id()), restore);
-                    } else {
-                        List<BlockEntry> rows = store.rowsOf(c, last.id());
-                        plan = RollbackPlan.build(rows, restore, blockStore.nbtFor(c, rows));
-                    }
+                    plan = switch (last.category()) {
+                        case CONTAINER -> ContainerPlan.build(containerStore.rowsOf(c, last.id()), restore);
+                        case SIGN -> SignPlan.build(store.signRowsOf(c, last.id()), restore);
+                        case BLOCK -> {
+                            List<BlockEntry> rows = store.rowsOf(c, last.id());
+                            yield RollbackPlan.build(rows, restore, blockStore.nbtFor(c, rows));
+                        }
+                        default -> throw new IllegalStateException("Unexpected rollback category " + last.category());
+                    };
                     return new UndoData(last, plan);
                 }))
                 .whenComplete((found, error) -> {
@@ -168,14 +168,19 @@ public final class RollbackService {
                     }
                     RollbackStore.Entry last = found.entry();
                     int kind = last.restores() ? RollbackStore.KIND_UNDO_RESTORE : RollbackStore.KIND_UNDO_ROLLBACK;
-                    execute(sender, found.plan(), !last.restores(), last.query(), kind, last.id());
+                    execute(sender, found.plan(), !last.restores(), last.query(), kind, last.id(), false);
                 });
     }
 
     public void confirm(CommandSender sender) {
         Messages m = ctx.messages();
-        Pending p = pending.remove(LookupService.key(sender));
-        if (p == null) {
+        UUID key = LookupService.key(sender);
+        Pending p = pending.get(key);
+        if (p != null && !sender.hasPermission(p.restore() ? "justlogs.restore" : "justlogs.rollback")) {
+            sender.sendMessage(m.get("error.no-permission"));
+            return;
+        }
+        if (p == null || !pending.remove(key, p)) {
             sender.sendMessage(m.get("rollback.none-pending"));
             return;
         }
@@ -185,7 +190,7 @@ public final class RollbackService {
             return;
         }
         execute(sender, p.plan(), p.restore(), p.query().canonical(),
-                p.restore() ? RollbackStore.KIND_RESTORE : RollbackStore.KIND_ROLLBACK, null);
+                p.restore() ? RollbackStore.KIND_RESTORE : RollbackStore.KIND_ROLLBACK, null, p.query().has(LogQuery.Flag.SILENT));
     }
 
     public void cancel(CommandSender sender) {
@@ -250,7 +255,7 @@ public final class RollbackService {
         }
         if (!preview && plan.blocks() <= cfg.confirmAbove()) {
             execute(sender, plan, restore, query.canonical(),
-                    restore ? RollbackStore.KIND_RESTORE : RollbackStore.KIND_ROLLBACK, null);
+                    restore ? RollbackStore.KIND_RESTORE : RollbackStore.KIND_ROLLBACK, null, query.has(LogQuery.Flag.SILENT));
             return;
         }
         Runnable show = () -> {
@@ -260,7 +265,7 @@ public final class RollbackService {
             sender.sendMessage(m.get(preview ? "rollback.preview" : "rollback.confirm",
                     Messages.text("mode", m.raw(restore ? "rollback.word-restore" : "rollback.word-rollback")),
                     Messages.text("blocks", String.valueOf(plan.blocks())),
-                    Messages.text("unit", m.raw(plan.containers() ? "rollback.unit-items" : "rollback.unit-blocks")),
+                    Messages.text("unit", unit(m, plan.category())),
                     Messages.text("chunks", String.valueOf(plan.chunkCount())),
                     Messages.text("query", query.canonical()),
                     Messages.text("seconds", String.valueOf(cfg.confirmExpireSeconds()))));
@@ -269,24 +274,29 @@ public final class RollbackService {
     }
 
     private void execute(CommandSender sender, Plan plan, boolean restore, String queryText, int kind,
-                         @Nullable Long undoOf) {
+                         @Nullable Long undoOf, boolean silent) {
         Messages m = ctx.messages();
         if (!busy.compareAndSet(false, true)) {
             send(sender, m.get("rollback.busy"));
             return;
         }
-        String unit = m.raw(plan.containers() ? "rollback.unit-items" : "rollback.unit-blocks");
-        send(sender, m.get("rollback.started", Messages.text("blocks", String.valueOf(plan.blocks())),
-                Messages.text("unit", unit), Messages.text("chunks", String.valueOf(plan.chunkCount()))));
+        String unit = unit(m, plan.category());
+        if (!silent) {
+            send(sender, m.get("rollback.started", Messages.text("blocks", String.valueOf(plan.blocks())),
+                    Messages.text("unit", unit), Messages.text("chunks", String.valueOf(plan.chunkCount()))));
+        }
         long started = System.nanoTime();
         Actor actor = actor(sender);
         int source = sender instanceof Player ? RollbackStore.SOURCE_GAME : RollbackStore.SOURCE_CONSOLE;
         plan.apply(ctx.scheduler, ctx.settings().rollback().msPerTick())
                 .thenCompose(result -> ctx.db.supply(c -> {
-                    int userId = ctx.ids.user(c, actor, nowSec());
                     long ms = (System.nanoTime() - started) / 1_000_000;
-                    store.record(c, userId, source, kind, queryText, result.changed(), result.chunks(), ms, undoOf,
-                            plan.containers(), plan.rowIds(), nowSec());
+                    List<Long> rowIds = result.appliedRowIds() == null ? plan.rowIds() : result.appliedRowIds();
+                    if (!rowIds.isEmpty()) {
+                        int userId = ctx.ids.user(c, actor, nowSec());
+                        store.record(c, userId, source, kind, queryText, result.changed(), result.chunks(), ms, undoOf,
+                                plan.category(), rowIds, nowSec());
+                    }
                     return new Done(result, ms);
                 }))
                 .whenComplete((out, error) -> {
@@ -304,6 +314,14 @@ public final class RollbackService {
                             Messages.text("ms", String.valueOf(ms)),
                             Messages.text("skipped", String.valueOf(result.skipped()))));
                 });
+    }
+
+    private static String unit(Messages messages, Category category) {
+        return messages.raw(switch (category) {
+            case CONTAINER -> "rollback.unit-items";
+            case SIGN -> "rollback.unit-signs";
+            default -> "rollback.unit-blocks";
+        });
     }
 
     // ── preview ────────────────────────────────────────────────────────────────────

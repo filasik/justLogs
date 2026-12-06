@@ -84,6 +84,22 @@ These come from the release checklist (`docs/RELEASE_CHECKLIST.md`):
 - **Threads**: no blocking I/O on the main thread; schedule everything through `Scheduler` so Folia keeps working.
 - Update `CHANGELOG.md`.
 
+## Developer API
+
+Add the JustLogs JAR as a compile-only dependency. For a Paper plugin, declare JustLogs as a server dependency with classpath access. Load the service after JustLogs finishes opening its database, or listen for Bukkit's `ServiceRegisterEvent`.
+
+```java
+var api = Bukkit.getServicesManager().load(JustLogsAPI.class);
+if (api != null && api.isEnabled()) {
+    var query = api.parse("a:block t:1d w:world");
+    api.lookup(query, null, 25).thenAccept(page -> {
+        // Work with immutable history rows. Schedule Bukkit operations on the owning thread.
+    });
+}
+```
+
+The API is in `me.skerik.justlogs.api.JustLogsAPI`. Read methods wait for queued writes and return futures. A page can be continued using its cursor and the same query. Session results omit IP addresses and their hashes. Use `logBlockChange` or `logContainer` to enqueue custom changes under a source name such as `#myplugin`. Call `logContainer` on the thread that owns the holder.
+
 ## Releasing
 
 1. Go through `docs/RELEASE_CHECKLIST.md`.

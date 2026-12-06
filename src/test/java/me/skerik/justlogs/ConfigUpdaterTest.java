@@ -19,6 +19,11 @@ class ConfigUpdaterTest {
             # my own note
             locale: cs   # czech
             update-check: false
+            logging:
+              item-crafts: true
+            storage:
+              sqlite:
+                pool-size: 5
             """;
 
     private static YamlConfiguration bundled() throws Exception {
@@ -42,6 +47,11 @@ class ConfigUpdaterTest {
         assertEquals("cs", user.getString("locale"));
         assertFalse(user.getBoolean("update-check"));
         assertTrue(user.contains("queue.batch-size", true));
+        assertTrue(user.contains("logging.hoppers", true));
+        assertFalse(user.getBoolean("logging.hoppers"));
+        assertTrue(user.getBoolean("logging.item-crafts"));
+        assertEquals(5, user.getInt("storage.sqlite.pool-size"));
+        assertTrue(user.getBoolean("storage.sqlite.fulltext"));
         assertEquals(defaults.getInt(ConfigUpdater.VERSION_KEY), user.getInt(ConfigUpdater.VERSION_KEY));
 
         String out = user.saveToString();
@@ -53,6 +63,18 @@ class ConfigUpdaterTest {
         again.loadFromString(out);
         assertEquals(0, ConfigUpdater.merge(again, defaults));
         assertEquals(out, again.saveToString());
+    }
+
+    @Test
+    void upgradesVersionSevenWithTheNewLoggingAndSearchOptions() throws Exception {
+        YamlConfiguration user = new YamlConfiguration();
+        user.loadFromString("config-version: 7\n" + OLD);
+        YamlConfiguration defaults = bundled();
+        assertTrue(ConfigUpdater.merge(user, defaults) > 0);
+        assertEquals(8, user.getInt(ConfigUpdater.VERSION_KEY));
+        assertFalse(user.getBoolean("logging.hoppers", true));
+        assertTrue(user.getBoolean("storage.sqlite.fulltext"));
+        assertEquals(5, user.getInt("storage.sqlite.pool-size"));
     }
 
     @Test

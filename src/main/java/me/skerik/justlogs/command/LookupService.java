@@ -1,6 +1,7 @@
 package me.skerik.justlogs.command;
 
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -10,6 +11,7 @@ import java.util.logging.Level;
 import me.skerik.justlogs.Context;
 import me.skerik.justlogs.config.Messages;
 import me.skerik.justlogs.model.BlockEntry;
+import me.skerik.justlogs.model.Category;
 import me.skerik.justlogs.query.LogQuery;
 import me.skerik.justlogs.query.Origin;
 import me.skerik.justlogs.query.QueryParser;
@@ -32,7 +34,11 @@ import org.jspecify.annotations.Nullable;
  */
 public final class LookupService {
 
-    private record Outcome(QueryCompiler.@Nullable Page page, int total, @Nullable QuerySyntaxException error) {
+    private record Outcome(QueryCompiler.@Nullable Page page, int total, Map<Category, Integer> counts,
+                           @Nullable QuerySyntaxException error) {
+        Outcome(QueryCompiler.@Nullable Page page, int total, @Nullable QuerySyntaxException error) {
+            this(page, total, Map.of(), error);
+        }
     }
 
     private final Context ctx;
@@ -62,7 +68,7 @@ public final class LookupService {
     public void inspect(Player player, String world, int x, int y, int z) {
         LogQuery query = new LogQuery(List.of(), false, 0, 0, null, Radius.cube(0), Set.of(), List.of(), List.of(), false,
                 world, new int[] {x, y, z}, Set.of());
-        run(player, query, Origin.NONE, true, world, x, y, z);
+        if (allowed(player, query, true)) run(player, query, Origin.NONE, true, world, x, y, z);
     }
 
     /** Inspector click on a container: who put what in and took what out. */
@@ -74,7 +80,25 @@ public final class LookupService {
         LogQuery query = new LogQuery(List.of(), false, 0, 0, null, Radius.cube(0),
                 Set.of(me.skerik.justlogs.model.Action.DEPOSIT, me.skerik.justlogs.model.Action.WITHDRAW), List.of("container"),
                 List.of(), false, world, new int[] {x, y, z}, Set.of());
-        run(player, query, Origin.NONE, true, world, x, y, z);
+        if (allowed(player, query, true)) run(player, query, Origin.NONE, true, world, x, y, z);
+    }
+
+    /** Inspector click on a sign: text history from both sides. */
+    public void inspectSign(Player player, String world, int x, int y, int z) {
+        LogQuery query = new LogQuery(List.of(), false, 0, 0, null, Radius.cube(0),
+                Set.of(me.skerik.justlogs.model.Action.SIGN_PLACE, me.skerik.justlogs.model.Action.SIGN_EDIT,
+                        me.skerik.justlogs.model.Action.SIGN_BREAK), List.of("sign"), List.of(), false,
+                world, new int[] {x, y, z}, Set.of());
+        if (allowed(player, query, true)) run(player, query, Origin.NONE, true, world, x, y, z);
+    }
+
+    /** Inspect changes to the contents of an item frame or armor stand at this position. */
+    public void inspectHolder(Player player, String world, int x, int y, int z, boolean frame) {
+        var put = frame ? me.skerik.justlogs.model.Action.FRAME_PUT : me.skerik.justlogs.model.Action.STAND_PUT;
+        var take = frame ? me.skerik.justlogs.model.Action.FRAME_TAKE : me.skerik.justlogs.model.Action.STAND_TAKE;
+        LogQuery query = new LogQuery(List.of(), false, 0, 0, null, Radius.cube(0), Set.of(put, take),
+                List.of(put.key(), take.key()), List.of(), false, world, new int[] {x, y, z}, Set.of());
+        if (allowed(player, query, true)) run(player, query, Origin.NONE, true, world, x, y, z);
     }
 
     /** {@code /jo page n}: continues the sender's last result. */
@@ -86,6 +110,7 @@ public final class LookupService {
             sender.sendMessage(m.get("lookup.page-expired"));
             return;
         }
+        if (!allowed(sender, entry.query(), entry.spot())) return;
         if (page < 1 || (!entry.capped() && page > entry.pages())) {
             sender.sendMessage(m.get("lookup.page-range", Messages.text("pages", String.valueOf(entry.pages()))));
             return;
@@ -111,8 +136,7 @@ public final class LookupService {
                     }
                     QueryCompiler.Page result = outcome.page();
                     if (result.next() != null) entry.cursors().put(page + 1, result.next().encode());
-                    send(sender, LookupRenderer.page(ctx.messages(), entry, result.rows(), page, result.next() != null,
-                            nowSec(), entry.query().has(LogQuery.Flag.VERBOSE)));
+                    sendPage(sender, entry, result, page);
                 });
     }
 
@@ -127,6 +151,14 @@ public final class LookupService {
             if (!(sender instanceof Player)) throw new QuerySyntaxException("need-scope", q.canonical());
             q = q.withRadius(Radius.cube(lookupSettings.defaultRadius()));
         }
+        checkPermissions(sender, q, lookupSettings.maxRadius());
+        if (q.radius().kind() == Radius.Kind.CUBE && q.at() == null && !origin.hasWorld()) {
+            throw new QuerySyntaxException("need-position", q.canonical());
+        }
+        return q;
+    }
+
+    private static void checkPermissions(CommandSender sender, LogQuery q, int maxRadius) throws QuerySyntaxException {
         for (me.skerik.justlogs.model.Category cat : QueryCompiler.categoriesOf(q)) {
             switch (cat) {
                 case CONTAINER -> {
@@ -146,13 +178,24 @@ public final class LookupService {
         }
         boolean global = sender.hasPermission("justlogs.lookup.global");
         if (q.radius().kind() == Radius.Kind.GLOBAL && !global) throw new QuerySyntaxException("no-global", q.canonical());
-        if (q.radius().kind() == Radius.Kind.CUBE && q.radius().size() > lookupSettings.maxRadius() && !global) {
-            throw new QuerySyntaxException("radius-too-large", String.valueOf(lookupSettings.maxRadius()));
+        if (q.radius().kind() == Radius.Kind.CUBE && q.radius().size() > maxRadius && !global) {
+            throw new QuerySyntaxException("radius-too-large", String.valueOf(maxRadius));
         }
-        if (q.radius().kind() == Radius.Kind.CUBE && q.at() == null && !origin.hasWorld()) {
-            throw new QuerySyntaxException("need-position", q.canonical());
+    }
+
+    private boolean allowed(CommandSender sender, LogQuery query, boolean spot) {
+        Messages m = ctx.messages();
+        if (!sender.hasPermission(spot ? "justlogs.inspect" : "justlogs.lookup")) {
+            sender.sendMessage(m.get("error.no-permission"));
+            return false;
         }
-        return q;
+        try {
+            checkPermissions(sender, query, ctx.settings().lookup().maxRadius());
+            return true;
+        } catch (QuerySyntaxException e) {
+            sender.sendMessage(m.get("query.error." + e.code(), Messages.text("arg", e.arg())));
+            return false;
+        }
     }
 
     /** Tiny view of the lookup settings, read once per command. */
@@ -170,11 +213,16 @@ public final class LookupService {
         ctx.writer.flushAll()
                 .thenCompose(v -> ctx.db.supply(c -> {
                     try {
+                        if (countOnly) {
+                            var counts = ctx.compiler.countsByCategory(c, query, origin, cap);
+                            int total = (int) Math.min(cap, counts.values().stream().mapToLong(Integer::longValue).sum());
+                            return new Outcome(new QueryCompiler.Page(List.of(), null), total, counts, null);
+                        }
                         int total = ctx.compiler.count(c, query, origin, cap);
-                        if (countOnly || total == 0) return new Outcome(new QueryCompiler.Page(List.of(), null), total, null);
-                        return new Outcome(ctx.compiler.lookup(c, query, origin, null, pageSize), total, null);
+                        if (total == 0) return new Outcome(new QueryCompiler.Page(List.of(), null), total, Map.of(), null);
+                        return new Outcome(ctx.compiler.lookup(c, query, origin, null, pageSize), total, Map.of(), null);
                     } catch (QuerySyntaxException e) {
-                        return new Outcome(null, 0, e);
+                        return new Outcome(null, 0, Map.of(), e);
                     }
                 }))
                 .whenComplete((outcome, error) -> {
@@ -185,23 +233,29 @@ public final class LookupService {
                     Messages m = ctx.messages();
                     QueryCompiler.Page page = outcome.page();
                     if (countOnly) {
-                        send(sender, List.of(m.get("lookup.count", Messages.text("count", outcome.total() + (outcome.total() >= cap ? "+" : "")),
-                                Messages.text("query", query.canonical()))));
+                        var lines = new java.util.ArrayList<Component>();
+                        lines.add(m.get("lookup.count", Messages.text("count", countLabel(outcome.total(), cap)),
+                                Messages.text("query", query.canonical())));
+                        if (outcome.counts().size() > 1) {
+                            outcome.counts().forEach((category, count) -> lines.add(m.get("lookup.count-category",
+                                    Messages.text("category", m.raw("category." + category.table())),
+                                    Messages.text("count", countLabel(count, cap)))));
+                        }
+                        sendResult(sender, query, spot, lines.toArray(Component[]::new));
                         return;
                     }
                     if (page.rows().isEmpty()) {
-                        send(sender, List.of(spot
+                        sendResult(sender, query, spot, spot
                                 ? m.get("lookup.none-spot", Messages.text("x", String.valueOf(x)), Messages.text("y", String.valueOf(y)),
                                         Messages.text("z", String.valueOf(z)))
-                                : m.get("lookup.none", Messages.text("query", query.canonical()))));
+                                : m.get("lookup.none", Messages.text("query", query.canonical())));
                         return;
                     }
                     ResultCache.Entry entry = new ResultCache.Entry(query, origin, outcome.total(), outcome.total() >= cap, pageSize,
                             spot, world, x, y, z, new ConcurrentHashMap<>(), System.currentTimeMillis());
                     if (page.next() != null) entry.cursors().put(2, page.next().encode());
                     ctx.results.put(key(sender), entry);
-                    send(sender, LookupRenderer.page(m, entry, page.rows(), 1, page.next() != null, nowSec(),
-                            query.has(LogQuery.Flag.VERBOSE)));
+                    sendPage(sender, entry, page, 1);
                 });
     }
 
@@ -222,7 +276,31 @@ public final class LookupService {
 
     /** Delivers on the thread that owns the recipient (Folia safe). */
     private void send(CommandSender sender, List<Component> lines) {
-        Runnable task = () -> lines.forEach(sender::sendMessage);
+        runForSender(sender, () -> lines.forEach(sender::sendMessage));
+    }
+
+    private static String countLabel(int count, int cap) {
+        return count + (count >= cap ? "+" : "");
+    }
+
+    private void sendResult(CommandSender sender, LogQuery query, boolean spot, Component... messages) {
+        runForSender(sender, () -> {
+            if (allowed(sender, query, spot)) {
+                for (Component message : messages) sender.sendMessage(message);
+            }
+        });
+    }
+
+    private void sendPage(CommandSender sender, ResultCache.Entry entry, QueryCompiler.Page result, int page) {
+        runForSender(sender, () -> {
+            if (!allowed(sender, entry.query(), entry.spot())) return;
+            boolean showIp = ctx.settings().logging().logRawIp() && sender.hasPermission("justlogs.lookup.ip");
+            LookupRenderer.page(ctx.messages(), entry, result.rows(), page, result.next() != null, nowSec(),
+                    entry.query().has(LogQuery.Flag.VERBOSE), showIp).forEach(sender::sendMessage);
+        });
+    }
+
+    private void runForSender(CommandSender sender, Runnable task) {
         if (sender instanceof Player p) ctx.scheduler.runForEntity(p, task, null);
         else ctx.scheduler.runGlobal(task);
     }

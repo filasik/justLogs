@@ -1,5 +1,7 @@
 package me.skerik.justlogs;
 
+import me.skerik.justlogs.api.HistoryService;
+import me.skerik.justlogs.api.JustLogsAPI;
 import io.papermc.paper.plugin.lifecycle.event.types.LifecycleEvents;
 import java.io.IOException;
 import java.sql.SQLException;
@@ -18,6 +20,8 @@ import me.skerik.justlogs.listener.ChatListener;
 import me.skerik.justlogs.listener.CommandListener;
 import me.skerik.justlogs.listener.ContainerListener;
 import me.skerik.justlogs.listener.EntityListener;
+import me.skerik.justlogs.listener.HopperListener;
+import me.skerik.justlogs.listener.HolderListener;
 import me.skerik.justlogs.listener.InteractListener;
 import me.skerik.justlogs.listener.ItemListener;
 import me.skerik.justlogs.listener.NatureListener;
@@ -41,6 +45,7 @@ import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
 import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.plugin.java.JavaPlugin;
+import org.bukkit.plugin.ServicePriority;
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -63,6 +68,7 @@ public final class JustLogs extends JavaPlugin implements Listener {
     private volatile @Nullable Context context;
     private Scheduler scheduler;
     private @Nullable UpdateChecker updater;
+    private @Nullable HopperListener hopperListener;
     /** Cancel handles of repeating tasks; run all of them on disable. */
     private final List<Runnable> timers = new CopyOnWriteArrayList<>();
     private volatile boolean shuttingDown;
@@ -126,10 +132,16 @@ public final class JustLogs extends JavaPlugin implements Listener {
         if (shuttingDown) return;
         Context ctx = new Context(this, scheduler, settings, messages, database, ids, queue, writer, secrets, schemaVersion);
         context = ctx;
+        getServer().getServicesManager().register(JustLogsAPI.class, new HistoryService(ctx), this, ServicePriority.Normal);
 
         CauseTracker causes = new CauseTracker();
         getServer().getPluginManager().registerEvents(new PlayerBlockListener(ctx, causes), this);
-        getServer().getPluginManager().registerEvents(new ContainerListener(ctx), this);
+        ContainerListener containers = new ContainerListener(ctx);
+        HolderListener holders = new HolderListener(ctx, containers);
+        getServer().getPluginManager().registerEvents(containers, this);
+        getServer().getPluginManager().registerEvents(holders, this);
+        hopperListener = new HopperListener(ctx, containers, holders);
+        hopperListener.refreshRegistration();
         getServer().getPluginManager().registerEvents(new SignListener(ctx), this);
         getServer().getPluginManager().registerEvents(new NatureListener(ctx, causes), this);
         getServer().getPluginManager().registerEvents(new ChatListener(ctx), this);
@@ -181,7 +193,12 @@ public final class JustLogs extends JavaPlugin implements Listener {
         settings = Settings.load(getConfig(), getLogger());
         messages = Messages.load(this, settings.locale());
         Context ctx = context;
-        if (ctx != null) ctx.update(settings, messages);
+        if (ctx != null) {
+            ctx.update(settings, messages);
+            scheduler.runGlobal(() -> {
+                if (hopperListener != null) hopperListener.refreshRegistration();
+            });
+        }
     }
 
     public @Nullable Context context() {
@@ -198,6 +215,7 @@ public final class JustLogs extends JavaPlugin implements Listener {
         timers.forEach(Runnable::run);
         timers.clear();
         context = null;
+        getServer().getServicesManager().unregisterAll(this);
         BatchWriter w = writer;
         if (w != null) {
             // Everything still queued is written before the database closes (bounded wait)

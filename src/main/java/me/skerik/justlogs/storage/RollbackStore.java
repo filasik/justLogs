@@ -8,6 +8,8 @@ import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.List;
 import me.skerik.justlogs.model.BlockEntry;
+import me.skerik.justlogs.model.Category;
+import me.skerik.justlogs.model.SignEntry;
 import org.jspecify.annotations.Nullable;
 
 /** All SQL touching {@code jl_rollbacks}, {@code jl_rollback_rows} and the rolled-back flag of {@code jl_block}. */
@@ -27,7 +29,7 @@ public final class RollbackStore {
     private static final int CHUNK = 500;
 
     /** A finished operation. {@code restores} tells which way it changed the world. */
-    public record Entry(long id, int kind, String query, boolean containers) {
+    public record Entry(long id, int kind, String query, Category category) {
 
         public boolean restores() {
             return kind == KIND_RESTORE || kind == KIND_UNDO_ROLLBACK;
@@ -36,7 +38,7 @@ public final class RollbackStore {
 
     /** Inserts the rollback row and the ids it touched in one transaction; returns the new id. */
     public long record(Connection c, int userId, int source, int kind, String query, int blocks, int chunks, long durationMs,
-                       @Nullable Long undoOf, boolean containers, List<Long> blockIds, int nowSec) throws SQLException {
+                       @Nullable Long undoOf, Category category, List<Long> rowIds, int nowSec) throws SQLException {
         return Database.transaction(c, tx -> {
             long id;
             try (PreparedStatement ps = tx.prepareStatement("INSERT INTO " + Migrations.table("rollbacks")
@@ -60,17 +62,22 @@ public final class RollbackStore {
                     id = keys.getLong(1);
                 }
             }
-            try (PreparedStatement ps = tx.prepareStatement("INSERT INTO "
-                    + Migrations.table(containers ? "rollback_crows" : "rollback_rows")
-                    + (containers ? " (rollback_id, container_id)" : " (rollback_id, block_id)") + " VALUES (?, ?)")) {
-                for (long blockId : blockIds) {
+            String rows = switch (category) {
+                case BLOCK -> "rollback_rows (rollback_id, block_id) VALUES (?, ?)";
+                case CONTAINER -> "rollback_crows (rollback_id, container_id) VALUES (?, ?)";
+                case SIGN -> "rollback_extra_rows (rollback_id, row_id, category) VALUES (?, ?, ?)";
+                default -> throw new IllegalArgumentException("No rollback support for " + category);
+            };
+            try (PreparedStatement ps = tx.prepareStatement("INSERT INTO " + Migrations.table(rows))) {
+                for (long rowId : rowIds) {
                     ps.setLong(1, id);
-                    ps.setLong(2, blockId);
+                    ps.setLong(2, rowId);
+                    if (category == Category.SIGN) ps.setString(3, category.name());
                     ps.addBatch();
                 }
                 ps.executeBatch();
             }
-            setFlag(tx, containers ? "container" : "block", blockIds, kind == KIND_ROLLBACK || kind == KIND_UNDO_RESTORE);
+            setFlag(tx, category.table(), rowIds, kind == KIND_ROLLBACK || kind == KIND_UNDO_RESTORE);
             return id;
         });
     }
@@ -91,14 +98,30 @@ public final class RollbackStore {
 
     /** The newest operation of this user that has not been undone yet. */
     public @Nullable Entry lastUndoable(Connection c, int userId) throws SQLException {
-        String sql = "SELECT id, kind, query, EXISTS (SELECT 1 FROM " + Migrations.table("rollback_crows")
-                + " x WHERE x.rollback_id = r.id) FROM " + Migrations.table("rollbacks") + " r WHERE user_id = ? AND status = "
+        String sql = "SELECT id, kind, query, COALESCE((SELECT x.category FROM " + Migrations.table("rollback_extra_rows")
+                + " x WHERE x.rollback_id = r.id LIMIT 1), CASE WHEN EXISTS (SELECT 1 FROM "
+                + Migrations.table("rollback_crows") + " x WHERE x.rollback_id = r.id) THEN 'CONTAINER' ELSE 'BLOCK' END)"
+                + " FROM " + Migrations.table("rollbacks") + " r WHERE user_id = ? AND status = "
                 + STATUS_DONE + " AND NOT EXISTS (SELECT 1 FROM " + Migrations.table("rollbacks")
                 + " u WHERE u.undo_of = r.id) ORDER BY id DESC LIMIT 1";
         try (PreparedStatement ps = c.prepareStatement(sql)) {
             ps.setInt(1, userId);
             try (ResultSet rs = ps.executeQuery()) {
-                return rs.next() ? new Entry(rs.getLong(1), rs.getInt(2), rs.getString(3), rs.getInt(4) != 0) : null;
+                return rs.next() ? new Entry(rs.getLong(1), rs.getInt(2), rs.getString(3),
+                        Category.valueOf(rs.getString(4))) : null;
+            }
+        }
+    }
+
+    /** Sign rows a past operation touched, oldest first. */
+    public List<SignEntry> signRowsOf(Connection c, long rollbackId) throws SQLException {
+        String sql = SignStore.SELECT + " JOIN " + Migrations.table("rollback_extra_rows")
+                + " r ON r.row_id = b.id WHERE r.rollback_id = ? AND r.category = ? ORDER BY b.time, b.id";
+        try (PreparedStatement ps = c.prepareStatement(sql)) {
+            ps.setLong(1, rollbackId);
+            ps.setString(2, Category.SIGN.name());
+            try (ResultSet rs = ps.executeQuery()) {
+                return SignStore.read(rs, Integer.MAX_VALUE);
             }
         }
     }

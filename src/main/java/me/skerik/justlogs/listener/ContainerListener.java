@@ -11,7 +11,9 @@ import me.skerik.justlogs.model.Actor;
 import me.skerik.justlogs.model.ContainerRecord;
 import me.skerik.justlogs.util.Items;
 import me.skerik.justlogs.util.Keys;
+import org.bukkit.Bukkit;
 import org.bukkit.block.Block;
+import org.bukkit.entity.HumanEntity;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
@@ -25,10 +27,8 @@ import org.bukkit.inventory.Inventory;
 import org.bukkit.inventory.ItemStack;
 
 /**
- * Item moves in and out of containers. Instead of interpreting every kind of click, it keeps a snapshot of the container
- * from the moment a player opens it and compares it after each click (one tick later, when the server has applied it) and
- * on close. The net change per item type becomes one deposit or withdraw record, so shift-clicks, drags and number keys
- * all work the same way.
+ * Item moves in and out of containers. A snapshot taken just before a player click is compared after the server
+ * applies the click. The net change per item type becomes one deposit or withdraw record.
  */
 public final class ContainerListener implements Listener {
 
@@ -36,9 +36,8 @@ public final class ContainerListener implements Listener {
         final Block block;
         ItemStack[] before;
 
-        Session(Block block, ItemStack[] before) {
+        Session(Block block) {
             this.block = block;
-            this.before = before;
         }
     }
 
@@ -57,32 +56,37 @@ public final class ContainerListener implements Listener {
         if (!ctx.settings().logging().containers() || !(event.getPlayer() instanceof Player player)) return;
         Block block = Containers.blockOf(event.getInventory());
         if (block == null || !ctx.settings().logging().worldLogged(block.getWorld().getName())) return;
-        sessions.put(player.getUniqueId(), new Session(block, copy(event.getInventory().getContents())));
+        if (!Containers.isDirectHolder(block.getType())) sessions.put(player.getUniqueId(), new Session(block));
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onClick(InventoryClickEvent event) {
-        schedule(event.getWhoClicked());
+        schedule(event.getWhoClicked(), event.getView().getTopInventory());
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onDrag(InventoryDragEvent event) {
-        schedule(event.getWhoClicked());
+        schedule(event.getWhoClicked(), event.getView().getTopInventory());
     }
 
-    private void schedule(org.bukkit.entity.HumanEntity who) {
-        if (!(who instanceof Player player) || !sessions.containsKey(player.getUniqueId())) return;
+    private void schedule(HumanEntity who, Inventory top) {
+        if (!(who instanceof Player player)) return;
+        Session session = sessions.get(player.getUniqueId());
+        if (session == null || !Bukkit.isOwnedByCurrentRegion(session.block)
+                || !session.block.equals(Containers.blockOf(top))) return;
+        // Another click may arrive in the same tick. Finalize it before taking this click's snapshot.
+        finishPending(top);
+        session.before = copy(top.getContents());
         ctx.scheduler.runForEntity(player, () -> {
-            Inventory top = player.getOpenInventory().getTopInventory();
-            diff(player, top);
+            if (sessions.get(player.getUniqueId()) == session) diff(player, session, top);
         }, null);
     }
 
     @EventHandler(priority = EventPriority.MONITOR)
     public void onClose(InventoryCloseEvent event) {
         if (!(event.getPlayer() instanceof Player player)) return;
-        diff(player, event.getInventory());
-        sessions.remove(player.getUniqueId());
+        Session session = sessions.remove(player.getUniqueId());
+        if (session != null) diff(player, session, event.getInventory());
     }
 
     @EventHandler
@@ -90,18 +94,31 @@ public final class ContainerListener implements Listener {
         sessions.remove(event.getPlayer().getUniqueId());
     }
 
-    private void diff(Player player, Inventory top) {
-        Session session = sessions.get(player.getUniqueId());
-        if (session == null) return;
+    /** Settles a player's own pending click before vanilla automation or another player changes this inventory. */
+    void finishPending(Inventory top) {
+        if (sessions.isEmpty()) return;
+        for (HumanEntity viewer : top.getViewers()) {
+            if (viewer instanceof Player player && Bukkit.isOwnedByCurrentRegion(player)) {
+                Session session = sessions.get(player.getUniqueId());
+                if (session != null) diff(player, session, top);
+            }
+        }
+    }
+
+    private void diff(Player player, Session session, Inventory top) {
+        if (session.before == null || !Bukkit.isOwnedByCurrentRegion(session.block)) return;
         Block block = Containers.blockOf(top);
         if (block == null || !block.equals(session.block)) return; // a different inventory is open now
         ItemStack[] after = copy(top.getContents());
-        List<Tally> tallies = new ArrayList<>();
-        for (ItemStack s : session.before) add(tallies, s, -1);
-        for (ItemStack s : after) add(tallies, s, 1);
-        session.before = after;
+        ItemStack[] before = session.before;
+        session.before = null;
+        recordChanges(Actor.player(player.getUniqueId(), player.getName()), block, before, after);
+    }
 
-        Actor actor = Actor.player(player.getUniqueId(), player.getName());
+    void recordChanges(Actor actor, Block block, ItemStack[] before, ItemStack[] after) {
+        List<Tally> tallies = new ArrayList<>();
+        for (ItemStack s : before) add(tallies, s, -1);
+        for (ItemStack s : after) add(tallies, s, 1);
         int now = (int) (System.currentTimeMillis() / 1000);
         String holder = Keys.material(block.getType());
         for (Tally t : tallies) {
@@ -125,7 +142,7 @@ public final class ContainerListener implements Listener {
         tallies.add(new Tally(stack.asOne(), new int[] {sign * stack.getAmount()}));
     }
 
-    private static ItemStack[] copy(ItemStack[] contents) {
+    static ItemStack[] copy(ItemStack[] contents) {
         ItemStack[] out = new ItemStack[contents.length];
         for (int i = 0; i < contents.length; i++) out[i] = contents[i] == null ? null : contents[i].clone();
         return out;

@@ -6,6 +6,7 @@ import me.skerik.justlogs.config.Settings;
 import me.skerik.justlogs.model.Action;
 import me.skerik.justlogs.model.Actor;
 import me.skerik.justlogs.model.BlockRecord;
+import me.skerik.justlogs.rollback.BlockSnapshots;
 import me.skerik.justlogs.util.Keys;
 import org.bukkit.Material;
 import org.bukkit.block.Block;
@@ -72,7 +73,7 @@ public final class PlayerBlockListener implements Listener {
         // The event fires before the block disappears, so its data is still the old state
         BlockData data = block.getBlockData();
         enqueue(new BlockRecord(now(), actor, Action.BREAK, world, block.getX(), block.getY(), block.getZ(),
-                Keys.material(data.getMaterial()), Keys.state(data), "air", "", Containers.snapshot(block)));
+                Keys.material(data.getMaterial()), Keys.state(data), "air", "", BlockSnapshots.capture(block, cfg.signs())));
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
@@ -93,7 +94,7 @@ public final class PlayerBlockListener implements Listener {
         BlockData after = event.getNewState();
         enqueue(new BlockRecord(now(), actor, Action.BREAK, world, block.getX(), block.getY(), block.getZ(),
                 Keys.material(before.getMaterial()), Keys.state(before),
-                Keys.material(after.getMaterial()), Keys.state(after), Containers.snapshot(block)));
+                Keys.material(after.getMaterial()), Keys.state(after), BlockSnapshots.capture(block, cfg.signs())));
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)

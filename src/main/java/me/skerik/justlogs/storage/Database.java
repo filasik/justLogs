@@ -107,24 +107,25 @@ public final class Database implements AutoCloseable {
         }
     }
 
-    /** Runs work in one transaction (commit on success, rollback on any failure). */
+    /** Runs work in one transaction, joining the caller's transaction when one is already active. */
     public static <T> T transaction(Connection c, SqlFunction<Connection, T> work) throws SQLException {
-        boolean previous = c.getAutoCommit();
+        if (!c.getAutoCommit()) return work.apply(c);
         c.setAutoCommit(false);
+        T result;
         try {
-            T result = work.apply(c);
+            result = work.apply(c);
             c.commit();
-            return result;
         } catch (SQLException | RuntimeException e) {
             try {
                 c.rollback();
+                c.setAutoCommit(true);
             } catch (SQLException suppressed) {
                 e.addSuppressed(suppressed);
             }
             throw e;
-        } finally {
-            c.setAutoCommit(previous);
         }
+        c.setAutoCommit(true);
+        return result;
     }
 
     @Override

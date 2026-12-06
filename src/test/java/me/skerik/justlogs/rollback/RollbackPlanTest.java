@@ -6,6 +6,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.util.List;
 import me.skerik.justlogs.model.Action;
 import me.skerik.justlogs.model.BlockEntry;
+import me.skerik.justlogs.model.Category;
+import me.skerik.justlogs.model.SignEntry;
 import org.junit.jupiter.api.Test;
 
 class RollbackPlanTest {
@@ -51,5 +53,24 @@ class RollbackPlanTest {
     void emptyMaterialMeansAir() {
         RollbackPlan plan = RollbackPlan.build(List.of(row(1, 1, 0, 0, 0, "", "stone")), false);
         assertEquals("air", plan.chunks().get(0).changes().get(0).material());
+    }
+
+    @Test
+    void signPlanGroupsByPositionAndSide() {
+        List<SignEntry> rows = List.of(
+                new SignEntry(1, 10, "Notch", true, Action.SIGN_EDIT, "world", 1, 64, 1, 0, "a", "b", false),
+                new SignEntry(2, 20, "Notch", true, Action.SIGN_EDIT, "world", 1, 64, 1, 0, "b", "c", false),
+                new SignEntry(3, 30, "Notch", true, Action.SIGN_EDIT, "world", 1, 64, 1, 1, "x", "y", false),
+                new SignEntry(4, 40, "Notch", true, Action.SIGN_EDIT, "world", 20, 64, 1, 0, "p", "q", false));
+        SignPlan rollback = SignPlan.build(rows, false);
+        assertEquals(Category.SIGN, rollback.category());
+        assertEquals(3, rollback.blocks());
+        assertEquals(2, rollback.chunkCount());
+        assertEquals(List.of(1L, 2L, 3L, 4L), rollback.rowIds());
+
+        SignPlan restore = SignPlan.build(rows, true);
+        assertEquals(3, restore.blocks());
+        assertEquals(2, restore.chunkCount());
+        assertEquals(List.of(1L, 2L, 3L, 4L), restore.rowIds());
     }
 }

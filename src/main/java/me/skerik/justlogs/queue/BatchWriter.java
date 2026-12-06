@@ -1,9 +1,13 @@
 package me.skerik.justlogs.queue;
 
 import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.TimeUnit;
@@ -31,6 +35,7 @@ import me.skerik.justlogs.storage.BlockStore;
 import me.skerik.justlogs.storage.ContainerStore;
 import me.skerik.justlogs.storage.Database;
 import me.skerik.justlogs.storage.IdCache;
+import me.skerik.justlogs.storage.Migrations;
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -41,12 +46,36 @@ import org.jspecify.annotations.Nullable;
  */
 public final class BatchWriter {
 
-    private record Waiter(long marker, CompletableFuture<Void> future) {
+    private static final class Waiter {
+        private volatile long marker;
+        private final CompletableFuture<Void> future = new CompletableFuture<>();
+
+        Waiter(long marker) {
+            this.marker = marker;
+        }
+    }
+
+    private static final class Pending {
+        private final List<LogRecord> records = new ArrayList<>();
+        private @Nullable String receipt;
+
+        boolean isEmpty() {
+            return records.isEmpty();
+        }
+
+        String receipt() {
+            return Objects.requireNonNull(receipt);
+        }
+
+        void clear() {
+            records.clear();
+            receipt = null;
+        }
     }
 
     private final LogQueue queue;
     private final Database db;
-    private final IdCache ids;
+    private IdCache ids;
     private final BlockStore blocks;
     private final ContainerStore containers = new ContainerStore();
     private final SignStore signs = new SignStore();
@@ -60,11 +89,14 @@ public final class BatchWriter {
     private final Throughput throughput = new Throughput();
     private final ConcurrentLinkedQueue<Waiter> waiters = new ConcurrentLinkedQueue<>();
     private final AtomicLong written = new AtomicLong();
+    private final AtomicLong writtenThisRun = new AtomicLong();
+    private volatile boolean startupReplayed;
     private volatile int flushIntervalMs;
     private volatile int batchSize;
     private volatile boolean running;
     private volatile boolean drainOnStop;
     private volatile long lastFlushMillis;
+    private volatile int pendingRecords;
     private volatile @Nullable String lastError;
     private @Nullable Thread thread;
 
@@ -77,9 +109,10 @@ public final class BatchWriter {
                        int flushIntervalMs, int batchSize, Logger log) {
         this.queue = queue;
         this.db = db;
-        this.ids = ids;
+        this.ids = ids.emptyCopy();
         this.blocks = blocks;
         this.spool = spool;
+        this.startupReplayed = spool == null || !spool.hasPreviousRun();
         this.flushIntervalMs = flushIntervalMs;
         this.batchSize = batchSize;
         this.log = log;
@@ -104,15 +137,25 @@ public final class BatchWriter {
      * this so an admin sees a block broken 100 ms ago.
      */
     public CompletableFuture<Void> flushUpTo(long marker) {
-        if (written.get() >= marker) return CompletableFuture.completedFuture(null);
-        CompletableFuture<Void> future = new CompletableFuture<>();
-        waiters.add(new Waiter(marker, future));
-        wake();
-        return future;
+        if (flushed(marker)) return CompletableFuture.completedFuture(null);
+        if (!running) return CompletableFuture.failedFuture(shutdownError());
+        return registerWaiter(new Waiter(marker));
     }
 
     public CompletableFuture<Void> flushAll() {
-        return flushUpTo(queue.accepted());
+        if (!running) return flushUpTo(queue.accepted());
+        // Publication of a record and incrementing the accepted counter can interleave across Folia producers.
+        // An in-queue barrier captures the actual order of all records published before this call.
+        Waiter waiter = new Waiter(Long.MAX_VALUE);
+        queue.offerBarrier(marker -> waiter.marker = marker);
+        return registerWaiter(waiter);
+    }
+
+    private CompletableFuture<Void> registerWaiter(Waiter waiter) {
+        waiters.add(waiter);
+        if (!running) failWaiters();
+        wake();
+        return waiter.future;
     }
 
     /**
@@ -140,9 +183,8 @@ public final class BatchWriter {
             }
         }
         thread = null;
-        if (drain && spool != null) drainQueueToSpool();
         failWaiters();
-        return queue.size();
+        return (long) pendingRecords + queue.size();
     }
 
     public long spooledCount() {
@@ -174,18 +216,25 @@ public final class BatchWriter {
 
     private void loop() {
         Connection conn = null;
-        List<LogRecord> pending = new ArrayList<>();
+        Pending pending = new Pending();
         long backoffMs = 1000;
         try {
             while (running || (drainOnStop && (!pending.isEmpty() || queue.size() > 0))) {
                 Spool.Batch spooled = null;
-                if (pending.isEmpty()) {
-                    if (spool != null && spool.hasPending()) {
-                        spooled = spool.peek().orElse(null);
+                if (spool != null && spool.hasPending()) {
+                    spooled = spool.peek().orElse(null);
+                    if (spooled == null && spool.hasPending()) {
+                        // Keep the replay order if an I/O error prevented reading the oldest segment.
+                        if (!running) break;
+                        parkWithSpill(pending, backoffMs, spillToDisk(pending));
+                        if (Thread.currentThread().isInterrupted()) break;
+                        backoffMs = Math.min(60_000, backoffMs * 2);
+                        continue;
                     }
-                    if (spooled == null) queue.drainTo(pending, batchSize);
                 }
-                List<LogRecord> batch = spooled != null ? spooled.records() : pending;
+                if (spool != null && !spool.hasPreviousRun()) startupReplayed = true;
+                if (spooled == null && pending.isEmpty()) drainTo(pending);
+                List<LogRecord> batch = spooled != null ? spooled.records() : pending.records;
                 if (batch.isEmpty()) {
                     completeWaiters();
                     if (!running) break;
@@ -198,17 +247,31 @@ public final class BatchWriter {
                         ids.preload(conn);
                     }
                     long started = System.nanoTime();
-                    write(conn, batch);
-                    long now = System.currentTimeMillis();
-                    throughput.record(batch.size(), now);
-                    lastFlushMillis = (System.nanoTime() - started) / 1_000_000;
-                    if (spooled != null) {
-                        spool.ack(spooled);
-                        written.addAndGet(batch.size());
+                    int completed = batch.size();
+                    if (spooled != null && spool != null) {
+                        String receipt = spool.receipt(spooled);
+                        write(conn, batch, receipt);
+                        if (!spool.ack(spooled)) {
+                            if (!running) break;
+                            parkWithSpill(pending, backoffMs, spillToDisk(pending));
+                            if (Thread.currentThread().isInterrupted()) break;
+                            backoffMs = Math.min(60_000, backoffMs * 2);
+                            continue;
+                        }
+                        removeReceipt(conn, receipt);
+                        if (!spool.hasPreviousRun()) startupReplayed = true;
+                        if (!spooled.fromPreviousRun()) writtenThisRun.addAndGet(batch.size());
                     } else {
-                        written.addAndGet(pending.size());
+                        write(conn, batch, pending.receipt());
+                        removeReceipt(conn, pending.receipt());
+                        writtenThisRun.addAndGet(batch.size());
                         pending.clear();
+                        pendingRecords = 0;
                     }
+                    long now = System.currentTimeMillis();
+                    throughput.record(completed, now);
+                    lastFlushMillis = (System.nanoTime() - started) / 1_000_000;
+                    written.addAndGet(completed);
                     lastError = null;
                     backoffMs = 1000;
                     completeWaiters();
@@ -218,37 +281,87 @@ public final class BatchWriter {
                             + backoffMs / 1000 + " s (" + e.getMessage() + ")");
                     closeQuietly(conn);
                     conn = null;
-                    if (spool != null) {
-                        if (spooled == null && !pending.isEmpty() && spool.write(pending)) {
-                            pending.clear();
-                        }
-                        drainQueueToSpool();
-                    }
+                    // A dictionary ID resolved inside the failed transaction may have rolled back.
+                    ids = ids.emptyCopy();
+                    boolean canSpill = spillToDisk(pending);
                     if (!running && drainOnStop) break; // shutting down against a dead database: spooled or give up
-                    LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(backoffMs));
+                    parkWithSpill(pending, backoffMs, canSpill);
                     backoffMs = Math.min(60_000, backoffMs * 2);
                 }
                 if (Thread.currentThread().isInterrupted()) break;
             }
         } finally {
-            if (drainOnStop && spool != null && !pending.isEmpty() && spool.write(pending)) {
-                pending.clear();
-            }
+            if (drainOnStop) spillToDisk(pending);
             closeQuietly(conn);
+            failWaiters();
         }
     }
 
-    private void drainQueueToSpool() {
-        if (spool == null) return;
-        List<LogRecord> buf = new ArrayList<>(batchSize);
-        while (queue.drainTo(buf, batchSize) > 0) {
-            boolean ok = spool.write(buf);
-            buf.clear();
-            if (!ok) break;
+    private void parkWithSpill(Pending pending, long backoffMs, boolean canSpill) {
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(backoffMs);
+        while (running && !Thread.currentThread().isInterrupted()) {
+            long remaining = deadline - System.nanoTime();
+            if (remaining <= 0) return;
+            long slice = Math.min(remaining, TimeUnit.MILLISECONDS.toNanos(Math.max(10, flushIntervalMs)));
+            LockSupport.parkNanos(slice);
+            if (!running || Thread.currentThread().isInterrupted()) return;
+            if (canSpill && (!pending.isEmpty() || queue.size() > 0)) {
+                canSpill = spillToDisk(pending);
+            }
         }
     }
 
-    private void write(Connection conn, List<LogRecord> batch) throws SQLException {
+    private void drainTo(Pending pending) {
+        int count = queue.drainTo(pending.records, batchSize);
+        if (count != 0) pending.receipt = spool == null ? UUID.randomUUID().toString() : spool.nextSegment();
+        pendingRecords = count;
+    }
+
+    private boolean spillToDisk(Pending pending) {
+        if (spool == null) return false;
+        if (pending.isEmpty()) drainTo(pending);
+        while (!pending.isEmpty()) {
+            if (!spool.write(pending.receipt(), pending.records)) return false;
+            pending.clear();
+            drainTo(pending);
+        }
+        return true;
+    }
+
+    private void write(Connection conn, List<LogRecord> batch, String receipt) throws SQLException {
+        Database.transaction(conn, tx -> {
+            if (reserveReceipt(tx, receipt)) writeRows(tx, batch);
+            return null;
+        });
+    }
+
+    /** The receipt and all fact rows commit together so a retry after an ambiguous commit cannot duplicate rows. */
+    private boolean reserveReceipt(Connection conn, String receipt) throws SQLException {
+        String table = Migrations.table("spool_applied");
+        try (PreparedStatement ps = conn.prepareStatement("SELECT 1 FROM " + table + " WHERE segment = ?")) {
+            ps.setString(1, receipt);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (rs.next()) return false;
+            }
+        }
+        try (PreparedStatement ps = conn.prepareStatement("INSERT INTO " + table + " (segment) VALUES (?)")) {
+            ps.setString(1, receipt);
+            ps.executeUpdate();
+            return true;
+        }
+    }
+
+    private void removeReceipt(Connection conn, String receipt) {
+        try (PreparedStatement ps = conn.prepareStatement("DELETE FROM " + Migrations.table("spool_applied")
+                + " WHERE segment = ?")) {
+            ps.setString(1, receipt);
+            ps.executeUpdate();
+        } catch (SQLException e) {
+            log.log(Level.WARNING, "Cannot remove completed spool receipt " + receipt, e);
+        }
+    }
+
+    private void writeRows(Connection conn, List<LogRecord> batch) throws SQLException {
         List<BlockRecord> blockRows = new ArrayList<>(batch.size());
         List<ContainerRecord> containerRows = new ArrayList<>();
         List<SignRecord> signRows = new ArrayList<>();
@@ -283,11 +396,10 @@ public final class BatchWriter {
     }
 
     private void completeWaiters() {
-        long done = written.get();
         // Waiters can be added slightly out of marker order by concurrent callers, so scan them all
         waiters.removeIf(w -> {
-            if (w.marker() > done) return false;
-            w.future().complete(null);
+            if (!flushed(w.marker)) return false;
+            w.future.complete(null);
             return true;
         });
     }
@@ -295,9 +407,17 @@ public final class BatchWriter {
     private void failWaiters() {
         Waiter w;
         while ((w = waiters.poll()) != null) {
-            if (written.get() >= w.marker()) w.future().complete(null);
-            else w.future().completeExceptionally(new IllegalStateException("JustLogs is shutting down"));
+            if (flushed(w.marker)) w.future.complete(null);
+            else w.future.completeExceptionally(shutdownError());
         }
+    }
+
+    private boolean flushed(long marker) {
+        return startupReplayed && writtenThisRun.get() >= marker;
+    }
+
+    private static IllegalStateException shutdownError() {
+        return new IllegalStateException("JustLogs is shutting down");
     }
 
     private static void closeQuietly(@Nullable Connection c) {

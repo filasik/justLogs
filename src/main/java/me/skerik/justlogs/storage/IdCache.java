@@ -33,6 +33,15 @@ public final class IdCache {
         this.server = server;
     }
 
+    /** A private cache a writer can discard if a transaction rolls back. */
+    public IdCache emptyCopy() {
+        return new IdCache(dialect, server);
+    }
+
+    DbConfig.Dialect dialect() {
+        return dialect;
+    }
+
     /** Loads the small dictionaries up front. */
     public void preload(Connection c) throws SQLException {
         try (Statement st = c.createStatement()) {

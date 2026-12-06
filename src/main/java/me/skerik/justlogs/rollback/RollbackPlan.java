@@ -8,6 +8,7 @@ import java.util.concurrent.CompletableFuture;
 import me.skerik.justlogs.Scheduler;
 import org.jspecify.annotations.Nullable;
 import me.skerik.justlogs.model.BlockEntry;
+import me.skerik.justlogs.model.Category;
 
 /**
  * What a rollback or restore will do, worked out from the matching log rows without touching the server.
@@ -85,8 +86,8 @@ public final class RollbackPlan implements Plan {
     }
 
     @Override
-    public boolean containers() {
-        return false;
+    public Category category() {
+        return Category.BLOCK;
     }
 
     @Override

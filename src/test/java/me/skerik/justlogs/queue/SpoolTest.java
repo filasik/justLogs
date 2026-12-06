@@ -106,11 +106,117 @@ class SpoolTest {
     }
 
     @Test
+    void keepsSegmentsFromANewerVersionPending() throws Exception {
+        Path spoolDir = dir.resolve("spool");
+        Spool spool = new Spool(spoolDir, LOG);
+        BlockRecord block = new BlockRecord(2000, Actor.FIRE, Action.BURN, "world", 0, 64, 0,
+                "oak_log", "", "air", "");
+        assertTrue(spool.write(List.of(block)));
+        Path file = spool.peek().orElseThrow().file();
+        byte[] bytes = Files.readAllBytes(file);
+        java.nio.ByteBuffer.wrap(bytes).putInt(Integer.BYTES, Integer.MAX_VALUE);
+        Files.write(file, bytes);
+
+        Spool reopened = new Spool(spoolDir, LOG);
+        assertTrue(reopened.hasPreviousRun());
+        assertTrue(reopened.peek().isEmpty());
+        assertTrue(reopened.hasPending());
+        assertTrue(Files.exists(file));
+    }
+
+    @Test
     void respectsMaxBytesLimit() {
-        Spool spool = new Spool(dir.resolve("spool"), 64, LOG);
         BlockRecord b = new BlockRecord(2000, Actor.FIRE, Action.BURN, "world", 0, 64, 0, "oak_log", "", "air", "");
-        assertTrue(spool.write(List.of(b))); // first write pushes pendingBytes >= 64
+        Spool probe = new Spool(dir.resolve("probe"), LOG);
+        assertTrue(probe.write(List.of(b)));
+        long size = probe.pendingBytes();
+        Spool tooSmall = new Spool(dir.resolve("too-small"), size - 1, LOG);
+        assertFalse(tooSmall.write(List.of(b)));
+        assertEquals(0, tooSmall.pendingBytes());
+        Spool spool = new Spool(dir.resolve("spool"), size, LOG);
+        assertTrue(spool.write(List.of(b)));
         assertFalse(spool.write(List.of(b)));
+        assertEquals(size, spool.pendingBytes());
+    }
+
+    @Test
+    void startupSpoolDoesNotSatisfyAFlushForNewRowsAndFullSpoolKeepsUnwrittenRows() throws Exception {
+        try (Database db = new Database(DbConfig.sqlite(dir.resolve("flush.db"), 3))) {
+            Migrations.migrate(db);
+            Path spoolDir = dir.resolve("spool");
+            Spool original = new Spool(spoolDir, LOG);
+            BlockRecord block = new BlockRecord(3000, Actor.FIRE, Action.BURN, "world", 1, 64, 0, "oak_log", "", "air", "");
+            assertTrue(original.write(List.of(block)));
+            // The replayed block succeeds, but the new chat write must wait while it cannot spill or commit.
+            Spool spool = new Spool(spoolDir, original.pendingBytes(), LOG);
+            db.call(c -> {
+                c.createStatement().execute("ALTER TABLE jl_chat RENAME TO jl_chat_away");
+                return null;
+            });
+            LogQueue queue = new LogQueue(10);
+            Actor actor = Actor.player(UUID.randomUUID(), "Steve");
+            queue.offer(new ChatRecord(3001, actor, "world", 1, 64, 0, "x".repeat(200)));
+            BatchWriter writer = new BatchWriter(queue, db, new IdCache(DbConfig.Dialect.SQLITE, ""), new BlockStore(), spool,
+                    20, 1, LOG);
+            writer.start();
+            try {
+                var flushed = writer.flushAll();
+                for (int i = 0; i < 100 && writer.lastError() == null; i++) Thread.sleep(30);
+                assertEquals(1, rows(db, "jl_block"));
+                assertFalse(flushed.isDone(), "dequeued startup rows are unrelated to the current flush marker");
+                assertEquals(0, spool.pendingCount());
+                db.call(c -> {
+                    c.createStatement().execute("ALTER TABLE jl_chat_away RENAME TO jl_chat");
+                    return null;
+                });
+                flushed.get(10, TimeUnit.SECONDS);
+                assertEquals(1, rows(db, "jl_chat"));
+            } finally {
+                writer.stop(true, 2000);
+            }
+        }
+    }
+
+    @Test
+    void replayRemovesAnAlreadyCommittedSegmentWithoutDuplicatingItsRows() throws Exception {
+        try (Database db = new Database(DbConfig.sqlite(dir.resolve("receipt.db"), 3))) {
+            Migrations.migrate(db);
+            Path spoolDir = dir.resolve("spool");
+            Spool spool = new Spool(spoolDir, LOG);
+            BlockRecord block = new BlockRecord(3000, Actor.FIRE, Action.BURN, "world", 1, 64, 0, "oak_log", "", "air", "");
+            assertTrue(spool.write(List.of(block)));
+            IdCache ids = new IdCache(DbConfig.Dialect.SQLITE, "");
+            BlockStore blocks = new BlockStore();
+            String receipt = spool.receipt(spool.peek().orElseThrow());
+            db.call(c -> Database.transaction(c, tx -> {
+                blocks.insert(tx, ids, List.of(block));
+                try (var ps = tx.prepareStatement("INSERT INTO jl_spool_applied (segment) VALUES (?)")) {
+                    ps.setString(1, receipt);
+                    ps.executeUpdate();
+                }
+                return null;
+            }));
+            Spool reopened = new Spool(spoolDir, LOG);
+            BatchWriter writer = new BatchWriter(new LogQueue(10), db, ids, blocks, reopened, 20, 100, LOG);
+            writer.start();
+            try {
+                writer.flushAll().get(5, TimeUnit.SECONDS);
+                assertEquals(1, rows(db, "jl_block"));
+                assertEquals(0, rows(db, "jl_spool_applied"));
+                assertEquals(0, reopened.pendingCount());
+            } finally {
+                writer.stop(false, 2000);
+            }
+        }
+    }
+
+    private static long rows(Database db, String table) throws Exception {
+        return db.call(c -> {
+            try (var st = c.createStatement(); var rs = st.executeQuery("SELECT COUNT(*) FROM " + table)) {
+                rs.next();
+                return rs.getLong(1);
+            }
+        });
     }
 
     @Test
@@ -146,7 +252,7 @@ class SpoolTest {
 
             Spool restartedSpool = new Spool(spoolDir, LOG);
             assertEquals(15, restartedSpool.pendingCount());
-            BatchWriter restarted = new BatchWriter(queue, db, new IdCache(DbConfig.Dialect.SQLITE, ""),
+            BatchWriter restarted = new BatchWriter(new LogQueue(1000), db, new IdCache(DbConfig.Dialect.SQLITE, ""),
                     new BlockStore(), restartedSpool, 20, 100, LOG);
             restarted.start();
             for (int i = 0; i < 100 && restarted.spooledCount() > 0; i++) Thread.sleep(25);
@@ -163,6 +269,41 @@ class SpoolTest {
             restarted.stop(false, 2000);
         } finally {
             db.close();
+        }
+    }
+
+    @Test
+    void spillsRecordsOfferedDuringBackoffWithoutWaitingForRetry() throws Exception {
+        try (Database db = new Database(DbConfig.sqlite(dir.resolve("backoff-spill.db"), 3))) {
+            Migrations.migrate(db);
+            db.call(c -> {
+                c.createStatement().execute("ALTER TABLE jl_block RENAME TO jl_block_away");
+                return null;
+            });
+            Spool spool = new Spool(dir.resolve("spool-backoff"), LOG);
+            LogQueue queue = new LogQueue(100);
+            BatchWriter writer = new BatchWriter(queue, db, new IdCache(DbConfig.Dialect.SQLITE, ""),
+                    new BlockStore(), spool, 20, 10, LOG);
+            writer.start();
+            try {
+                queue.offer(new BlockRecord(4000, Actor.FIRE, Action.BURN, "world", 0, 64, 0, "oak_log", "", "air", ""));
+                for (int i = 0; i < 100 && writer.spooledCount() < 1; i++) Thread.sleep(15);
+                assertEquals(1, writer.spooledCount());
+
+                // Writer is now inside its 1000 ms backoff window. New records must still spill quickly.
+                long start = System.nanoTime();
+                for (int i = 1; i <= 20; i++) {
+                    assertTrue(queue.offer(new BlockRecord(4000 + i, Actor.FIRE, Action.BURN, "world", i, 64, 0,
+                            "oak_log", "", "air", "")));
+                }
+                for (int i = 0; i < 40 && writer.spooledCount() < 21; i++) Thread.sleep(15);
+                long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
+                assertEquals(21, writer.spooledCount());
+                assertEquals(0, queue.size());
+                assertTrue(elapsedMs < 800, "expected spill during backoff before 1s retry, took " + elapsedMs + " ms");
+            } finally {
+                writer.stop(true, 2000);
+            }
         }
     }
 

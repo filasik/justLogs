@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.5.0 - 2026-12-06
+- Signs (`a:sign`):
+  - Logs sign placements (`sign-place`) and breaks (`sign-break`) in addition to text edits (`sign-edit`) on both front and back sides.
+  - Right-clicking a sign in `/jo inspect` mode shows its text history.
+  - Supports rollback, restore and undo for sign text edits (`a:sign`), and preserves both sides' text, dye color, glow and wax state when rolling back broken or exploded signs.
+- Item holders & opt-in hoppers:
+  - Logs item deposits and withdrawals in chiseled bookshelves, decorated pots, lecterns and jukeboxes (`a:container`), as well as item frame (`frame-put`, `frame-take`) and armor stand (`stand-put`, `stand-take`) changes.
+  - Clicking an item frame or armor stand in `/jo inspect` mode inspects its position history without removing items or damaging the holder.
+  - Opt-in hopper transfer and pickup logging (`logging.hoppers: false`, searchable as `u:#hopper a:container`), registered/unregistered dynamically on `/jo reload`.
+- Items & interactions:
+  - Logs player death drops (`a:death-drop`) with item metadata under `logging.item-drops`, accurate crafting counts (including shift-click and overflow) and partial pickups.
+  - Logs debounced container opens (`a:container-open`) and cleans up expired debounce keys automatically.
+- Chat, commands, sessions & full-text search:
+  - Logs console (`#console`), RCON (`#rcon`) and command block (`#commandblock`) commands; expands sensitive command redaction (JustLogin aliases, private messages, namespaced labels) and adds namespace-aware `logging.command-blacklist`.
+  - Raw IP display (when `logging.log-raw-ip: true`) now requires `justlogs.lookup.ip` (`false` by default).
+  - Folia-safe player location capture for `AsyncChatEvent`.
+  - Adds SQLite FTS5 trigram indexes for `k:` keyword lookups (`storage.sqlite.fulltext: true`) with Unicode case-insensitive literal fallback, and MariaDB `MATCH ... AGAINST` with literal substring fallback.
+- Queries & rollbacks:
+  - Multi-category lookups use bounded SQL `UNION ALL` keyset pagination, `#count` displays per-category breakdowns, and permissions are re-checked on `/jo page` and result delivery.
+  - `#silent` flag suppresses rollback/restore planning and progress messages.
+- Storage & write-path reliability:
+  - Mixed-category writer batches commit atomically with an isolated writer dictionary cache and race-safe item attachment deduplication.
+  - Spool replay receipts (`jl_spool_applied`) prevent duplicate rows on ambiguous commits, newer/unreadable spool segments stay pending instead of being discarded, and incoming records continue spilling to disk during database outage backoff.
+  - FIFO in-queue flush barriers ensure lookups wait for all earlier writes across Folia regions and startup spool replay.
+- Developer API:
+  - Registers `JustLogsAPI` in Bukkit's `ServicesManager` (`parse`, `LogQuery.Builder`, async `lookup` with redacted IPs, `blockHistory`, `count`, `logBlockChange`, `logContainer`).
+- Schema v4 (`jl_rollback_extra_rows`, `jl_spool_applied`, SQLite FTS5 tables/triggers) and config-version 8 (`logging.hoppers`, `storage.sqlite.fulltext`); existing installations upgrade automatically.
+
 ## 0.4.1 - 2026-11-24
 - Rollback previews send batched block updates for chunks sent to the player. Cancelling or expiring a preview reads the real blocks on their region threads and restores the view on the player’s thread.
 - Verified block and container rollback, restore and undo across independent regions on Folia 26.3.

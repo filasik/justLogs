@@ -23,10 +23,10 @@ public sealed interface LogRecord permits BlockRecord, ContainerRecord, SignReco
     int z();
 
     /**
-     * Records of low value are dropped first when the queue is full (fluid flow, clicks); the rest only when it
+     * High-volume records are dropped first when the queue is full (fluid flow, interactions and hopper moves); the rest only when it
      * is far past its limit.
      */
     default boolean lowPriority() {
-        return action() == Action.FLOW || action() == Action.CLICK;
+        return action() == Action.FLOW || action().category() == Category.INTERACT || actor().equals(Actor.HOPPER);
     }
 }

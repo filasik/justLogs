@@ -26,12 +26,12 @@ In game, `/jo help params` shows a short version of this page.
 | | `a:+block` | Blocks added (place, ignite, grow, pour, ...) |
 | | `a:-block` | Blocks removed (break, burn, explode, decay, scoop up, ...) |
 | | `a:container` | Container item moves (`+container` = put in, `-container` = taken out) |
-| | `a:sign` | Sign text edits |
+| | `a:sign` | Sign placements, breaks and text edits |
 | | `a:chat` | Player chat messages |
-| | `a:command` | Executed commands |
+| | `a:command` | Executed commands (player, console, RCON, command blocks) |
 | | `a:session` | Player logins and logouts (`+session` = login, `-session` = logout) |
-| | `a:click` | Block interactions (doors, buttons, levers, pressure plates) |
-| | `a:item` | Dropped, picked up and crafted items (`drop`, `pickup`, `craft`) |
+| | `a:click` | Block interactions including container opens |
+| | `a:item` | Dropped, picked up, crafted, item frame and armor stand items (`drop`, `death-drop`, `pickup`, `craft`, `frame-put`, `frame-take`, `stand-put`, `stand-take`) |
 | | `a:entity` | Entity kills, deaths, hanging, vehicles, tame, shear, leash |
 | | `a:break,explode` | Single actions (see the [list](#actions)) |
 | `b:` block or item | `b:diamond_ore` | A block or item type. The `minecraft:` prefix is optional. |
@@ -50,9 +50,10 @@ In game, `/jo help params` shows a short version of this page.
 
 | Flag | Meaning |
 |---|---|
-| `#count` | Only show the number of matching records |
+| `#count` | Only show the number of matching records (with per-category breakdown for multi-category queries) |
 | `#verbose` | More detail per row: record id, exact time, and the block state before and after (for containers: the holder and the item data) |
 | `#preview` | Rollback and restore only: show the result to you as ghost blocks first. See [Rollback and Restore](Rollback-and-Restore#preview). |
+| `#silent` | Rollback and restore only: suppress planning and progress messages |
 
 ## Defaults and limits
 
@@ -88,13 +89,15 @@ Actions that JustLogs logs today:
 | `form` / `fade` / `spread` | `block` | Block formed, melted/faded or spread |
 | `decay` | `-block` | Leaves decayed (only with `logging.leaf-decay`) |
 | `entity-change` | `block` | A mob (or a player trampling farmland, etc.) changed a block |
-| `deposit` / `withdraw` | `container` | Items put into or taken out of a container |
-| `sign-edit` | `sign` | Sign text edited (front or back) |
+| `deposit` / `withdraw` | `container` | Items put into or taken out of a container, bookshelf, pot, lectern or jukebox |
+| `sign-place` / `sign-edit` / `sign-break` | `sign` | Sign placed, text edited or broken (front or back) |
 | `chat` | `chat` | Player chat message |
-| `command` | `command` | Player command (auth commands redacted) |
+| `command` | `command` | Player, console, RCON or command block command (auth and private message arguments redacted) |
 | `login` / `logout` | `session` | Player joined or left |
 | `click` | `interact` | Door, button, lever or pressure plate used |
-| `drop` / `pickup` / `craft` | `item` | Item dropped, picked up or crafted |
+| `container-open` | `interact` | Container opened |
+| `drop` / `death-drop` / `pickup` / `craft` | `item` | Item dropped, dropped on death, picked up or crafted |
+| `frame-put` / `frame-take` / `stand-put` / `stand-take` | `item` | Item placed into or taken from an item frame or armor stand |
 | `kill` / `player-death` | `entity` | Entity killed or player died |
 | `hanging-place` / `hanging-break` | `entity` | Item frame or painting placed/broken |
 | `vehicle-break` | `entity` | Boat or minecart destroyed |
@@ -115,6 +118,8 @@ When no player can be named, the user is a source that starts with `#`:
 | `#creeper`, `#wither`, `#ghast`, ... | The entity type that exploded or changed a block (`#enderman`, `#silverfish`, ...) |
 | `#explosion` | Block explosions (beds, respawn anchors) |
 | `#nature` | Natural growth and leaf decay |
+| `#hopper` | Hopper transfers and pickups (when `logging.hoppers: true`) |
+| `#console` / `#rcon` / `#commandblock` | Server console, RCON or command block commands |
 
 ## Examples
 

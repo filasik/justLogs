@@ -41,7 +41,9 @@ class MigrationsTest {
             });
             for (String t : new String[] {"meta", "users", "user_names", "worlds", "materials", "blockdata", "entities", "actions",
                     "block", "block_nbt", "sign", "item_data", "container", "item", "entity_data", "entity", "interact", "chat",
-                    "command", "session", "chunk_activity", "rollbacks", "audit", "web_sessions", "schema"}) {
+                    "command", "session", "chunk_activity", "rollbacks", "rollback_rows", "rollback_crows",
+                    "rollback_extra_rows", "spool_applied", "chat_fts", "command_fts", "sign_fts",
+                    "audit", "web_sessions", "schema"}) {
                 assertTrue(tables.contains(Migrations.table(t)), "missing table " + t);
             }
             assertEquals(Action.values().length, actionIds.size());

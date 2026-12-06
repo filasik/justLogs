@@ -1,74 +1,60 @@
 package me.skerik.justlogs.storage;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.file.Path;
-import java.sql.Connection;
 import java.util.List;
 import java.util.UUID;
 import me.skerik.justlogs.model.Action;
 import me.skerik.justlogs.model.Actor;
 import me.skerik.justlogs.model.Category;
-import me.skerik.justlogs.model.SignEntry;
 import me.skerik.justlogs.model.SignRecord;
-import me.skerik.justlogs.query.LogQuery;
 import me.skerik.justlogs.query.Origin;
 import me.skerik.justlogs.query.QueryParser;
-import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-/** Sign edits: routing to jl_sign, storing and reading back. */
 class SignStoreTest {
-
-    private static final long NOW = 100_000;
-    private static final Actor NOTCH = Actor.player(UUID.fromString("00000000-0000-0000-0000-000000000001"), "Notch");
-
-    @TempDir Path dir;
-    Database db;
-    Connection conn;
-    IdCache ids;
-    QueryCompiler compiler;
-
-    @BeforeEach
-    void setUp() throws Exception {
-        db = new Database(DbConfig.sqlite(dir.resolve("s.db"), 2));
-        Migrations.migrate(db);
-        ids = new IdCache(DbConfig.Dialect.SQLITE, "");
-        compiler = new QueryCompiler(ids);
-        conn = db.openDedicated();
-    }
-
-    @AfterEach
-    void tearDown() throws Exception {
-        conn.close();
-        db.close();
-    }
-
-    private LogQuery q(String text) throws Exception {
-        return QueryParser.parse(text, NOW, QueryParser.NO_TAGS, 0);
-    }
+    @TempDir Path directory;
 
     @Test
-    void signQueriesGoToTheSignTable() throws Exception {
-        assertEquals(Category.SIGN, QueryCompiler.categoryOf(q("a:sign")));
-        assertEquals(Category.SIGN, QueryCompiler.categoryOf(q("a:sign-edit")));
-        assertEquals(Category.BLOCK, QueryCompiler.categoryOf(q("a:sign,break")));
-    }
-
-    @Test
-    void storesAndFindsSignEdits() throws Exception {
-        new SignStore().insert(conn, ids, List.of(
-                new SignRecord((int) NOW - 200, NOTCH, Action.SIGN_EDIT, "world", 1, 64, 1, 0, "", "hello\n\nworld"),
-                new SignRecord((int) NOW - 100, NOTCH, Action.SIGN_EDIT, "world", 1, 64, 1, 1, "hello\n\nworld", "bye")));
-        var page = compiler.lookup(conn, q("a:sign u:Notch r:#global"), Origin.NONE, null, 10);
-        assertEquals(2, page.rows().size());
-        SignEntry newest = assertInstanceOf(SignEntry.class, page.rows().get(0));
-        assertEquals("bye", newest.newText());
-        assertEquals(1, newest.side());
-        assertEquals("hello\n\nworld", newest.oldText());
-        assertEquals(2, compiler.count(conn, q("a:sign r:#global"), Origin.NONE, 100));
+    void existingSignRowsRemainQueryableAndUndoUsesOnlyTheSignRowsOfTheOperation() throws Exception {
+        Actor author = Actor.player(new UUID(0, 1), "Builder");
+        IdCache ids = new IdCache(DbConfig.Dialect.SQLITE, "");
+        try (Database db = new Database(DbConfig.sqlite(directory.resolve("signs.db"), 2))) {
+            assertEquals(3, Migrations.migrate(db, 3));
+            try (var conn = db.openDedicated()) {
+                new SignStore().insert(conn, ids, List.of(
+                        new SignRecord(100, author, Action.SIGN_PLACE, "world", 2, 64, 3, 0, "", ""),
+                        new SignRecord(101, author, Action.SIGN_EDIT, "world", 2, 64, 3, 0, "", "Vítejte"),
+                        new SignRecord(102, author, Action.SIGN_EDIT, "world", 2, 64, 3, 1, "Back", "Zadní"),
+                        new SignRecord(103, author, Action.SIGN_BREAK, "world", 2, 64, 3, 0, "Vítejte", "")));
+            }
+            assertEquals(Migrations.latestVersion(), Migrations.migrate(db));
+            try (var conn = db.openDedicated()) {
+                var query = QueryParser.parse("a:sign r:#global", 110, QueryParser.NO_TAGS, 0);
+                var compiler = new QueryCompiler(ids);
+                assertEquals(4, compiler.lookup(conn, query, Origin.NONE, null, 10).rows().size());
+                var candidates = compiler.forSignChange(conn, query, Origin.NONE, false, 10);
+                assertEquals(List.of(0, 1), candidates.stream().map(row -> row.side()).toList());
+                assertEquals(List.of("Vítejte", "Zadní"), candidates.stream().map(row -> row.newText()).toList());
+                assertTrue(candidates.stream().allMatch(row -> row.action() == Action.SIGN_EDIT));
+                var store = new RollbackStore();
+                int user = ids.user(conn, author, 110);
+                var selected = candidates.getLast();
+                long id = store.record(conn, user, RollbackStore.SOURCE_GAME, RollbackStore.KIND_ROLLBACK,
+                        query.canonical(), 1, 1, 0, null, Category.SIGN, List.of(selected.id()), 110);
+                assertEquals(Category.SIGN, store.lastUndoable(conn, user).category());
+                var undo = store.signRowsOf(conn, id);
+                assertEquals(List.of(selected.id()), undo.stream().map(row -> row.id()).toList());
+                assertTrue(undo.getFirst().rolledBack());
+                assertFalse(compiler.forSignChange(conn, query, Origin.NONE, false, 10).getFirst().rolledBack());
+                store.record(conn, user, RollbackStore.SOURCE_GAME, RollbackStore.KIND_UNDO_ROLLBACK,
+                        query.canonical(), 1, 1, 0, id, Category.SIGN, List.of(selected.id()), 111);
+                assertEquals(2, compiler.forSignChange(conn, query, Origin.NONE, false, 10).size());
+            }
+        }
     }
 }

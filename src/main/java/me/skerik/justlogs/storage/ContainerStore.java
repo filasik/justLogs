@@ -32,31 +32,20 @@ public final class ContainerStore {
     static final String SELECT_WITH_DATA = COLUMNS + ", d.data" + FROM
             + " LEFT JOIN " + Migrations.table("item_data") + " d ON d.id = b.item_data_id";
 
-    private final ItemDataStore itemDataStore;
-
-    public ContainerStore() {
-        this(new ItemDataStore());
-    }
-
-    ContainerStore(ItemDataStore itemDataStore) {
-        this.itemDataStore = itemDataStore;
-    }
-
     public void insert(Connection c, IdCache ids, List<ContainerRecord> rows) throws SQLException {
         if (rows.isEmpty()) return;
         int[][] resolved = new int[rows.size()][];
-        long[] itemData = new long[rows.size()];
         for (int i = 0; i < rows.size(); i++) {
             ContainerRecord r = rows.get(i);
             resolved[i] = new int[] {ids.user(c, r.actor(), r.time()), ids.world(c, r.world()),
                     ids.material(c, r.holderMaterial()), ids.material(c, r.material())};
-            itemData[i] = r.itemData() == null ? 0 : itemDataStore.intern(c, r.itemData(), resolved[i][3]);
         }
         Database.transaction(c, tx -> {
             try (PreparedStatement ps = tx.prepareStatement(INSERT)) {
                 for (int i = 0; i < rows.size(); i++) {
                     ContainerRecord r = rows.get(i);
                     int[] id = resolved[i];
+                    byte[] bytes = r.itemData();
                     ps.setInt(1, r.time());
                     ps.setInt(2, id[0]);
                     ps.setInt(3, id[1]);
@@ -67,8 +56,8 @@ public final class ContainerStore {
                     ps.setInt(8, id[2]);
                     ps.setInt(9, id[3]);
                     ps.setInt(10, r.amount());
-                    if (itemData[i] == 0) ps.setNull(11, java.sql.Types.BIGINT);
-                    else ps.setLong(11, itemData[i]);
+                    if (bytes == null) ps.setNull(11, java.sql.Types.BIGINT);
+                    else ps.setLong(11, ItemDataStore.intern(tx, ids.dialect(), bytes, id[3]));
                     ps.addBatch();
                 }
                 ps.executeBatch();

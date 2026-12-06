@@ -22,6 +22,7 @@ All [query parameters](Query-Syntax) work, so you can be precise:
 /jo rollback u:#creeper,#tnt t:1h r:40              explosion damage only
 /jo rollback r:20 t:30m b:lava a:bucket-empty       lava someone poured
 /jo rollback u:Thief t:1d r:20 a:container          put stolen items back
+/jo rollback u:Griefer t:1d r:20 a:sign             revert sign text edits
 ```
 
 ## How a rollback decides what to set
@@ -30,7 +31,7 @@ For each block position, the **oldest** matching record wins: the block goes bac
 
 Only records that haven't been rolled back yet are used for a rollback, and only rolled-back records for a restore. So running the same rollback twice does nothing the second time.
 
-When a chest, barrel or other container was broken or blown up, its contents were saved with the record. Rolling the block back puts the chest **and its items** back.
+When a chest, barrel or other container was broken or blown up, its contents were saved with the record. Rolling the block back puts the chest **and its items** back. When a sign was broken or blown up, both sides' text, dye color, glow and wax state were saved with the block record and are restored too.
 
 ## Preview
 
@@ -42,8 +43,10 @@ Add `#preview` to see the result before anything changes:
 
 Limits:
 - Players only (the console can't see ghost blocks).
-- Blocks only, not container items.
+- Blocks only, not container items or sign text.
 - The preview updates chunks already sent to your client. At most `rollback.preview-max-blocks` (50,000) blocks. For bigger rollbacks drop `#preview` and use the confirmation step.
+
+Add `#silent` to suppress the planning and progress chat messages (only the final summary is sent).
 
 ## Confirmation
 
@@ -65,13 +68,17 @@ With `a:container` (or `a:deposit`, `a:withdraw`, `a:+container`, `a:-container`
 
 Items that are no longer there, or don't fit, are counted as skipped. JustLogs never invents items.
 
+## Sign text rollback
+
+With `a:sign` (or `a:sign-edit`), JustLogs reverts or restores edited text on each sign side (front and back independently). Signs that are no longer present at the logged coordinates are counted as skipped.
+
 ## Undo
 
 `/jo undo` reverses **your** last rollback, restore or undo, using exactly the records that operation changed. Undoing a rollback restores; undoing a restore rolls back.
 
 ## Limits
 
-- Rolling back a container block restores its item contents. Other block entity data (signs, banners, heads, spawners) is not restored yet.
+- Rolling back a container block restores its item contents, and rolling back a sign restores both sides' text, dye color, glow and wax. Other block entity data (banners, heads, spawners) and entity rollback are not implemented yet.
 - Only what JustLogs logged can be rolled back. See [What Gets Logged](What-Gets-Logged).
 - `rollback.max-rows` (500,000) caps how many records one operation may load. Narrow the query if you hit it.
 - `r:#worldedit` (a WorldEdit selection) is reserved but not supported yet.

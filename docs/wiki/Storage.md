@@ -10,9 +10,10 @@ storage:
   sqlite:
     file: justlogs.db
     pool-size: 3
+    fulltext: true
 ```
 
-A single file in `plugins/JustLogs/`. No setup, good for most single servers. Back it up like any other file (ideally while the server is stopped).
+A single file in `plugins/JustLogs/`. No setup, good for most single servers. Back it up like any other file (ideally while the server is stopped). With `fulltext: true`, keyword searches (`k:`) use SQLite FTS5 trigram indexes maintained automatically by triggers.
 
 ## MariaDB / MySQL
 
@@ -73,6 +74,7 @@ World names are stored per server, so `world` on `survival` and `world` on `crea
 |---|---|
 | `justlogs.db` | SQLite database |
 | `secrets.key` | A random HMAC key, kept outside the database so a database dump alone can't be used to reverse hashed values. Created with owner-only permissions where the filesystem supports it. Back it up with the database and don't share it. |
+| `spool/` | Disk overflow segments written while the database is unreachable or during shutdown timeout, replayed in order once the database is back (with replay receipts in `jl_spool_applied` to prevent duplicates). |
 
 ## Backups
 

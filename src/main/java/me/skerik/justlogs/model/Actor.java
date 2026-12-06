@@ -13,6 +13,7 @@ public record Actor(String ident, String name, boolean player) {
     public static final Actor LAVA = source("#lava");
     public static final Actor TNT = source("#tnt");
     public static final Actor CONSOLE = source("#console");
+    public static final Actor HOPPER = source("#hopper");
 
     public static Actor player(UUID uuid, String name) {
         return new Actor(uuid.toString(), name, true);

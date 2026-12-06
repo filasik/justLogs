@@ -7,6 +7,7 @@ import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicInteger;
 import me.skerik.justlogs.Scheduler;
+import me.skerik.justlogs.model.Category;
 import me.skerik.justlogs.listener.Containers;
 import me.skerik.justlogs.model.Action;
 import me.skerik.justlogs.model.ContainerEntry;
@@ -86,8 +87,8 @@ public final class ContainerPlan implements Plan {
     }
 
     @Override
-    public boolean containers() {
-        return true;
+    public Category category() {
+        return Category.CONTAINER;
     }
 
     @Override

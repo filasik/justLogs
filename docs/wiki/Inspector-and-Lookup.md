@@ -8,7 +8,9 @@
 |---|---|
 | **Left click** a block | The full history of that block, newest first |
 | **Right click** a block | The history of the spot next to it (where a block would be placed), useful for finding out who removed a block that is no longer there |
-| **Right click** a container | Who put what in and took what out. Needs `justlogs.lookup.container`. Both halves of a double chest share one history. |
+| **Right click** a sign | Text history from both sides (`a:sign`) |
+| **Right click** a container, chiseled bookshelf, decorated pot, lectern or jukebox | Item deposits and withdrawals. Needs `justlogs.lookup.container`. Both halves of a double chest share one history. |
+| **Left or right click** an item frame or armor stand | Item changes of that holder type at its block position. Needs `justlogs.lookup.item`. |
 
 Run `/jo inspect` again to turn it off. Inspector mode also ends when you leave the server.
 

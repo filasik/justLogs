@@ -24,29 +24,18 @@ public final class ItemStore {
             + " JOIN " + Migrations.table("worlds") + " w ON w.id = b.world_id"
             + " LEFT JOIN " + Migrations.table("materials") + " m ON m.id = b.mat";
 
-    private final ItemDataStore itemDataStore;
-
-    public ItemStore() {
-        this(new ItemDataStore());
-    }
-
-    ItemStore(ItemDataStore itemDataStore) {
-        this.itemDataStore = itemDataStore;
-    }
-
     public void insert(Connection c, IdCache ids, List<ItemRecord> rows) throws SQLException {
         if (rows.isEmpty()) return;
         int[][] resolved = new int[rows.size()][];
-        long[] itemData = new long[rows.size()];
         for (int i = 0; i < rows.size(); i++) {
             ItemRecord r = rows.get(i);
             resolved[i] = new int[] {ids.user(c, r.actor(), r.time()), ids.world(c, r.world()), ids.material(c, r.material())};
-            itemData[i] = r.itemData() == null ? 0 : itemDataStore.intern(c, r.itemData(), resolved[i][2]);
         }
         Database.transaction(c, tx -> {
             try (PreparedStatement ps = tx.prepareStatement(INSERT)) {
                 for (int i = 0; i < rows.size(); i++) {
                     ItemRecord r = rows.get(i);
+                    byte[] bytes = r.itemData();
                     ps.setInt(1, r.time());
                     ps.setInt(2, resolved[i][0]);
                     ps.setInt(3, resolved[i][1]);
@@ -56,8 +45,8 @@ public final class ItemStore {
                     ps.setInt(7, r.action().id());
                     ps.setInt(8, resolved[i][2]);
                     ps.setInt(9, r.amount());
-                    if (itemData[i] == 0) ps.setNull(10, Types.BIGINT);
-                    else ps.setLong(10, itemData[i]);
+                    if (bytes == null) ps.setNull(10, Types.BIGINT);
+                    else ps.setLong(10, ItemDataStore.intern(tx, ids.dialect(), bytes, resolved[i][2]));
                     ps.addBatch();
                 }
                 ps.executeBatch();

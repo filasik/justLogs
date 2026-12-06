@@ -112,11 +112,11 @@ class ContainerStoreTest {
         var rows = compiler.forContainerChange(conn, q("a:container r:#global"), Origin.NONE, false, 10);
         ContainerPlan plan = ContainerPlan.build(rows, false);
         assertEquals(2, plan.blocks());
-        assertTrue(plan.containers());
+        assertEquals(Category.CONTAINER, plan.category());
 
         RollbackStore store = new RollbackStore();
         int user = ids.user(conn, NOTCH, 1);
-        long id = store.record(conn, user, 1, RollbackStore.KIND_ROLLBACK, "a:container", 2, 1, 5, null, true,
+        long id = store.record(conn, user, 1, RollbackStore.KIND_ROLLBACK, "a:container", 2, 1, 5, null, Category.CONTAINER,
                 plan.rowIds(), 30);
         assertEquals(0, compiler.forContainerChange(conn, q("a:container r:#global"), Origin.NONE, false, 10).size());
         assertEquals(2, compiler.forContainerChange(conn, q("a:container r:#global"), Origin.NONE, true, 10).size());
@@ -124,7 +124,7 @@ class ContainerStoreTest {
         RollbackStore.Entry last = store.lastUndoable(conn, user);
         assertNotNull(last);
         assertEquals(id, last.id());
-        assertTrue(last.containers());
+        assertEquals(Category.CONTAINER, last.category());
         assertEquals(2, new ContainerStore().rowsOf(conn, last.id()).size());
     }
 

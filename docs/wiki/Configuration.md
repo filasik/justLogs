@@ -41,10 +41,11 @@ A disabled logger costs nothing. See [What Gets Logged](What-Gets-Logged) for de
 | `command-blacklist` | `[]` | Commands never logged (without leading slash, e.g. `[msg, tell]`) |
 | `sessions` | `true` | Player logins and logouts with HMAC-hashed IP |
 | `log-raw-ip` | `false` | Store plain IP addresses in addition to the HMAC hash |
-| `interactions` | `true` | Doors, buttons, levers, pressure plates, note blocks and bells (debounced) |
-| `item-drops` | `true` | Items dropped by players |
+| `interactions` | `true` | Doors, buttons, levers, pressure plates, note blocks, bells and container opens (debounced) |
+| `item-drops` | `true` | Items dropped by players, including on death |
 | `item-pickups` | `false` | Items picked up by players |
 | `item-crafts` | `false` | Items crafted by players |
+| `hoppers` | `false` | Transfers and pickups by hoppers, searchable as `u:#hopper a:container` |
 | `entity-kills` | `true` | Entity kills, shearing, taming, leashing and bucket captures |
 | `player-deaths` | `true` | Player deaths |
 | `hanging` | `true` | Item frames and paintings placed or broken |
@@ -99,6 +100,7 @@ Restart required after changes. See [Storage](Storage) for more.
 | `type` | `sqlite` | `sqlite` (a single file, zero setup) or `mariadb` (MariaDB or MySQL server) |
 | `sqlite.file` | `justlogs.db` | File in the plugin folder |
 | `sqlite.pool-size` | `3` | Concurrent connections (SQLite serializes writes anyway) |
+| `sqlite.fulltext` | `true` | Use SQLite full-text indexes for keyword lookups. Changing this requires a restart. The database maintains its indexes with either setting. Literal SQLite searches use `t:` or the default lookup time window. |
 | `mariadb.host` | `localhost` | |
 | `mariadb.port` | `3306` | |
 | `mariadb.database` | `justlogs` | Must exist; tables are created automatically |
@@ -143,6 +145,7 @@ logging:
   item-drops: true
   item-pickups: false
   item-crafts: false
+  hoppers: false
   entity-kills: true
   player-deaths: true
   hanging: true
@@ -179,6 +182,7 @@ storage:
   sqlite:
     file: justlogs.db
     pool-size: 3
+    fulltext: true
   mariadb:
     host: localhost
     port: 3306

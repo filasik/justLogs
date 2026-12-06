@@ -18,6 +18,7 @@ dependencies {
     compileOnly("io.papermc.paper:paper-api:${property("paperApiVersion")}")
     // Resolved at runtime by the PluginLoader (src/main/resources/libraries.txt), not shaded
     compileOnly("com.zaxxer:HikariCP:${property("hikariVersion")}")
+    compileOnly("org.xerial:sqlite-jdbc:${property("sqliteVersion")}")
     // The only shaded library (relocated, as bStats requires); everything else is resolved at runtime
     implementation("org.bstats:bstats-bukkit:${property("bstatsVersion")}")
 

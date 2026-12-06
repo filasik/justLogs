@@ -26,22 +26,26 @@ Each record stores the time, who, the action, the world and position, and the bl
 
 ## Signs, Chat, Commands, Sessions & Interactions
 
-- **Signs** (`logging.signs: true`): every edit of a sign's front or back side is recorded with old and new text (`a:sign`, `#verbose` shows old text).
+- **Signs** (`logging.signs: true`): sign placements, breaks and text edits on both front and back sides (`a:sign`, `a:sign-place`, `a:sign-edit`, `a:sign-break`; `#verbose` shows old and new text). Broken or exploded signs keep their text, color, glow and wax for block rollback, and `a:sign` rolls back text edits.
 - **Chat** (`logging.chat: true`): player chat messages (`a:chat`, searchable with `k:`).
-- **Commands** (`logging.commands: true`): executed commands (`a:command`, searchable with `k:`). Sensitive auth commands (`/login`, `/register`, `/changepassword`, `/2fa`, `/totp`, `/email`, `/auth`) have their arguments redacted to `***` before entering the queue; `logging.command-blacklist` skips listed commands completely.
-- **Sessions** (`logging.sessions: true`): player joins and quits (`a:session`, `+session`, `-session`) with HMAC-SHA256 hashed IPs (`secrets.key`). Raw IP storage is off by default (`logging.log-raw-ip: false`).
-- **Interactions** (`logging.interactions: true`): clicks on doors, trapdoors, fence gates, buttons, levers, pressure plates, note blocks and bells (`a:click`), debounced per player and block position.
+- **Commands** (`logging.commands: true`): commands from players, the console and RCON (`a:command`, searchable with `k:`). JustLogs redacts arguments to `***` for known authentication and private message commands, including JustLogin aliases and namespaced commands. `logging.command-blacklist` omits commands entirely. A bare label matches all namespaces, while `plugin:label` matches one namespace. Search server commands with `u:#console` or `u:#rcon`.
+- **Sessions** (`logging.sessions: true`): player joins and quits (`a:session`, `+session`, `-session`) with HMAC-SHA256 hashed IPs (`secrets.key`). Raw IP storage is off by default (`logging.log-raw-ip: false`). Seeing a raw IP requires both that option and `justlogs.lookup.ip`.
+- **Interactions** (`logging.interactions: true`) include doors, trapdoors, fence gates, buttons, levers, pressure plates, note blocks, bells and successful container opens. Look them up with `a:click` or use `a:container-open` for opens only. A player produces at most one record per block position per second.
 
 ## Items & Entities
 
-- **Items**: dropped (`item-drops: true`, `a:drop`), picked up (`item-pickups: false`, `a:pickup`), crafted (`item-crafts: false`, `a:craft`) with deduplicated item metadata.
+- **Items** include drops (`a:drop`), death drops (`a:death-drop`), pickups (`a:pickup`) and crafting (`a:craft`). `logging.item-drops` enables both kinds of drops by default. Pickups and crafting are opt-in. Shift-click crafting records each batch made, and partial pickups record the amount taken.
 - **Entities**: entity kills (`entity-kills: true`, `a:kill`), player deaths (`player-deaths: true`, `a:player-death`), item frames & paintings (`hanging: true`, `a:hanging-place`, `a:hanging-break`), vehicles (`vehicles: true`, `a:vehicle-break`), plus shear, tame, leash and bucket captures (`a:entity`). Filter by entity type with `e:`.
 
 ## Containers
 
 With `logging.containers: true`, items put into and taken out of chests, barrels, shulker boxes, hoppers, furnaces, dispensers and other containers are logged as `deposit` and `withdraw` (`a:container`).
 
-How it works: when a player opens a container, JustLogs takes a snapshot of it and compares it after every click and on close. The net change per item type becomes one record, so shift-clicks, drags and number keys are all handled the same way. Named and enchanted items keep their item data.
+JustLogs snapshots the inventory before each player click or drag and compares it after the action. The net change per item type becomes one record. Shift-clicks, drags and number keys all use this comparison. Named and enchanted items keep their item data.
+
+Set `logging.hoppers: true` to log hopper transfers and ground item pickups as `u:#hopper a:container`. JustLogs measures the destination inventory after the transfer attempt. Paper's `hopper.disable-move-event` setting must allow transfer events.
+
+Chiseled bookshelves, decorated pots, lecterns and jukeboxes also use `a:container`. Item frames and armor stands use `a:frame-put,frame-take` and `a:stand-put,stand-take`. Click a holder in inspector mode for its position history. Frame and stand records are grouped by block position and holder type.
 
 A double chest is always stored under its left half, so both halves share one history.
 
@@ -57,8 +61,7 @@ JustLogs tries to name the player behind indirect damage:
 
 ## Not logged yet
 
-- item holders (lecterns, jukeboxes, decorated pots, chiseled bookshelves, armor stand slots)
-- entity rollback and sign text rollback
+- entity rollback
 - WorldEdit changes (`a:worldedit`, `r:#worldedit`)
 - Web UI (planned)
 

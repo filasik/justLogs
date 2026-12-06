@@ -25,7 +25,7 @@ public record Settings(
                           boolean growth, boolean cropGrowth, boolean leafDecay, boolean entityChanges,
                           boolean containers, boolean signs, boolean chat, boolean commands,
                           Set<String> commandBlacklist, boolean sessions, boolean logRawIp, boolean interactions,
-                          boolean itemDrops, boolean itemPickups, boolean itemCrafts, boolean entityKills,
+                          boolean itemDrops, boolean itemPickups, boolean itemCrafts, boolean hoppers, boolean entityKills,
                           boolean playerDeaths, boolean hanging, boolean vehicles, Set<String> worldsBlacklist) {
 
         public boolean worldLogged(String world) {
@@ -48,7 +48,7 @@ public record Settings(
     public record Purge(int retentionDays, int intervalHours) {
     }
 
-    public record Storage(String type, String sqliteFile, int sqlitePool, String host, int port, String database,
+    public record Storage(String type, String sqliteFile, int sqlitePool, boolean sqliteFulltext, String host, int port, String database,
                           String user, String password, int poolSize, String sslMode) {
 
         public DbConfig dbConfig(Path dataFolder) {
@@ -78,6 +78,7 @@ public record Settings(
                         c.getBoolean("logging.sessions", true), c.getBoolean("logging.log-raw-ip", false),
                         c.getBoolean("logging.interactions", true), c.getBoolean("logging.item-drops", true),
                         c.getBoolean("logging.item-pickups", false), c.getBoolean("logging.item-crafts", false),
+                        c.getBoolean("logging.hoppers", false),
                         c.getBoolean("logging.entity-kills", true), c.getBoolean("logging.player-deaths", true),
                         c.getBoolean("logging.hanging", true), c.getBoolean("logging.vehicles", true),
                         new HashSet<>(c.getStringList("logging.worlds-blacklist"))),
@@ -122,6 +123,7 @@ public record Settings(
         return new Storage(type,
                 c.getString("storage.sqlite.file", "justlogs.db"),
                 bounded(c, "storage.sqlite.pool-size", 1, 32, 3, log),
+                c.getBoolean("storage.sqlite.fulltext", true),
                 m == null ? "localhost" : m.getString("host", "localhost"),
                 m == null ? 3306 : bounded(c, "storage.mariadb.port", 1, 65535, 3306, log),
                 m == null ? "justlogs" : m.getString("database", "justlogs"),

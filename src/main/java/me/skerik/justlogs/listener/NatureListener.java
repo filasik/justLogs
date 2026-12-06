@@ -9,6 +9,7 @@ import me.skerik.justlogs.config.Settings;
 import me.skerik.justlogs.model.Action;
 import me.skerik.justlogs.model.Actor;
 import me.skerik.justlogs.model.BlockRecord;
+import me.skerik.justlogs.rollback.BlockSnapshots;
 import me.skerik.justlogs.util.Keys;
 import org.bukkit.Material;
 import org.bukkit.block.Block;
@@ -135,7 +136,7 @@ public final class NatureListener implements Listener {
             BlockData before = block.getBlockData();
             ctx.queue.offer(new BlockRecord((int) (System.currentTimeMillis() / 1000), actor, Action.EXPLODE,
                     block.getWorld().getName(), block.getX(), block.getY(), block.getZ(), Keys.material(before.getMaterial()),
-                    Keys.state(before), "air", "", Containers.snapshot(block)));
+                    Keys.state(before), "air", "", BlockSnapshots.capture(block, cfg.signs())));
         }
     }
 

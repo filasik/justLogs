@@ -48,11 +48,11 @@ Pages are loaded one after another. Use the ▶ arrow or `/jo page` with the nex
 
 No. The changes a rollback makes are not recorded as new block changes. The rollback itself is recorded so `/jo undo` can reverse it.
 
-### Will a rollback put chest contents back?
+### Will a rollback put chest contents and sign text back?
 
-Yes. When a container is broken or blown up, its contents are saved, and rolling back the block puts the container and its items back. Item moves into and out of containers are rolled back with `a:container`.
+Yes. When a container is broken or blown up, its contents are saved, and rolling back the block puts the container and its items back. When a sign is broken or blown up, its text (both sides), dye color, glow and wax state are saved and restored on block rollback; `a:sign` also rolls back text edits. Item moves into and out of containers are rolled back with `a:container`.
 
-Other block entity data (sign text, banners, heads, spawners) is not restored yet.
+Other block entity data (banners, heads, spawners) and entity rollback are not implemented yet.
 
 ### Is WorldEdit logged?
 
@@ -64,7 +64,7 @@ Yes, with MariaDB/MySQL. Give each server its own `server-name`. See [Storage](S
 
 ### Does it work on Folia?
 
-The code is built for Folia (region schedulers everywhere), but it hasn't been tested on a Folia server yet. Reports are welcome.
+Yes. JustLogs schedules world and entity work through Folia-aware region/entity schedulers and sets `folia-supported: true`. Block, container and sign rollback, restore, undo and previews have been tested across independent regions on Folia 26.3.
 
 ### Does it work on Spigot?
 

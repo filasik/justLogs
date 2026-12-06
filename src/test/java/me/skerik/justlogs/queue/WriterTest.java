@@ -13,11 +13,15 @@ import java.util.logging.Logger;
 import me.skerik.justlogs.model.Action;
 import me.skerik.justlogs.model.Actor;
 import me.skerik.justlogs.model.BlockRecord;
+import me.skerik.justlogs.model.ChatRecord;
+import me.skerik.justlogs.model.ContainerRecord;
+import me.skerik.justlogs.model.ItemRecord;
 import me.skerik.justlogs.storage.BlockStore;
 import me.skerik.justlogs.storage.Database;
 import me.skerik.justlogs.storage.DbConfig;
 import me.skerik.justlogs.storage.IdCache;
 import me.skerik.justlogs.storage.Migrations;
+import me.skerik.justlogs.storage.Purger;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -111,6 +115,53 @@ class WriterTest {
         writer.flushAll().get(15, TimeUnit.SECONDS);
         assertEquals(20, rows("jl_block"));
         assertEquals(null, writer.lastError());
+    }
+
+    @Test
+    void retriesAMixedBatchWithoutDuplicatingRowsFromAnEarlierStore() throws Exception {
+        writer.stop(false, 2000);
+        db.call(c -> {
+            c.createStatement().execute("ALTER TABLE jl_chat RENAME TO jl_chat_away");
+            return null;
+        });
+        BlockRecord block = record("Steve", 1);
+        queue.offer(block);
+        queue.offer(new ChatRecord(1002, block.actor(), "world", 1, 64, -1, "hello"));
+        writer.start();
+        for (int i = 0; i < 100 && writer.lastError() == null; i++) Thread.sleep(30);
+        assertNotNull(writer.lastError());
+        assertEquals(0, rows("jl_block"), "the preceding store must roll back with the chat store");
+        db.call(c -> {
+            c.createStatement().execute("ALTER TABLE jl_chat_away RENAME TO jl_chat");
+            return null;
+        });
+        writer.flushAll().get(10, TimeUnit.SECONDS);
+        assertEquals(1, rows("jl_block"));
+        assertEquals(1, rows("jl_chat"));
+        assertEquals(1, rows("jl_users"), "retry must resolve IDs from the rolled-back transaction again");
+    }
+
+    @Test
+    void recreatesPurgedItemDataWhenTheSameItemIsSeenAgain() throws Exception {
+        Actor actor = Actor.player(UUID.randomUUID(), "Steve");
+        byte[] metadata = {1, 2, 3};
+        queue.offer(new ContainerRecord(1000, actor, Action.DEPOSIT, "world", 1, 64, 0,
+                "barrel", "diamond_sword", 1, metadata));
+        queue.offer(new ItemRecord(1000, actor, Action.DROP, "world", 1, 64, 0, "diamond_sword", 1, metadata));
+        writer.flushAll().get(10, TimeUnit.SECONDS);
+        assertEquals(1, rows("jl_item_data"), "both categories deduplicate the same attachment");
+        var result = db.call(c -> Purger.purge(c, new IdCache(DbConfig.Dialect.SQLITE, ""),
+                DbConfig.Dialect.SQLITE, 1001, List.of(), null, false));
+        assertEquals(2, result.deleted());
+        assertEquals(0, rows("jl_item_data"));
+
+        queue.offer(new ContainerRecord(1002, actor, Action.DEPOSIT, "world", 1, 64, 0,
+                "barrel", "diamond_sword", 1, metadata));
+        queue.offer(new ItemRecord(1002, actor, Action.DROP, "world", 1, 64, 0, "diamond_sword", 1, metadata));
+        writer.flushAll().get(10, TimeUnit.SECONDS);
+        assertEquals(1, rows("jl_item_data"));
+        assertEquals(1, rows("jl_container a JOIN jl_item_data d ON d.id = a.item_data_id"));
+        assertEquals(1, rows("jl_item a JOIN jl_item_data d ON d.id = a.item_data_id"));
     }
 
     @Test

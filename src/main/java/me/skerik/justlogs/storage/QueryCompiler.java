@@ -5,10 +5,12 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.EnumSet;
+import java.util.EnumMap;
+import java.util.HashMap;
 import java.util.List;
-import java.util.Locale;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.Set;
 import java.util.StringJoiner;
 import me.skerik.justlogs.model.Action;
@@ -16,6 +18,7 @@ import me.skerik.justlogs.model.BlockEntry;
 import me.skerik.justlogs.model.Category;
 import me.skerik.justlogs.model.ContainerEntry;
 import me.skerik.justlogs.model.LogEntry;
+import me.skerik.justlogs.model.SignEntry;
 import me.skerik.justlogs.query.LogQuery;
 import me.skerik.justlogs.query.Origin;
 import me.skerik.justlogs.query.QuerySyntaxException;
@@ -25,7 +28,7 @@ import org.jspecify.annotations.Nullable;
 /**
  * Turns a {@link LogQuery} into SQL (parameterized, nothing from the user ever lands in the SQL text) and runs it.
  * Paging is keyset based ({@code (time, id) < cursor}), so page 500 costs the same as page 1. Multi-category queries
- * merge-sort across each matching table with keyset {@code (time, category, id)}.
+ * use a bounded SQL union with keyset {@code (time, category, id)}.
  */
 public final class QueryCompiler {
 
@@ -81,9 +84,15 @@ public final class QueryCompiler {
     }
 
     private final IdCache ids;
+    private final boolean sqliteFulltext;
 
     public QueryCompiler(IdCache ids) {
+        this(ids, true);
+    }
+
+    public QueryCompiler(IdCache ids, boolean sqliteFulltext) {
         this.ids = ids;
+        this.sqliteFulltext = sqliteFulltext;
     }
 
     /** Runs the lookup on the given connection (call it from {@code Database.supply}). */
@@ -100,19 +109,63 @@ public final class QueryCompiler {
             }
             return new Page(rows, null);
         }
-        List<LogEntry> merged = new ArrayList<>();
+        List<String> branches = new ArrayList<>();
+        List<Object> params = new ArrayList<>();
         for (Category cat : cats) {
-            merged.addAll(queryCategory(c, query, origin, cursor, cat, limit + 1));
+            Where filter = where(c, query, origin, cursor, cat);
+            if (filter == null) continue;
+            int ordinal = cat.ordinal();
+            branches.add("SELECT log_time, log_id, log_category FROM (SELECT b.time AS log_time, b.id AS log_id, "
+                    + ordinal + " AS log_category FROM " + Migrations.table(cat.table()) + " b" + filter.sql
+                    + " ORDER BY b.time DESC, b.id DESC LIMIT " + (limit + 1) + ") k" + ordinal);
+            params.addAll(filter.params);
         }
-        merged.sort(Comparator.comparingInt(LogEntry::time).reversed()
-                .thenComparing(Comparator.comparingInt((LogEntry e) -> e.action().category().ordinal()).reversed())
-                .thenComparing(Comparator.comparingLong(LogEntry::id).reversed()));
-        if (merged.size() > limit) {
-            List<LogEntry> page = new ArrayList<>(merged.subList(0, limit));
-            LogEntry last = page.getLast();
-            return new Page(page, new Cursor(last.time(), last.id(), last.action().category().ordinal()));
+        if (branches.isEmpty()) return new Page(List.of(), null);
+        String sql = String.join(" UNION ALL ", branches)
+                + " ORDER BY log_time DESC, log_category DESC, log_id DESC LIMIT " + (limit + 1);
+        return Database.transaction(c, tx -> readUnionPage(tx, sql, params, limit));
+    }
+
+    private record LogKey(int time, long id, Category category) {
+    }
+
+    /** Only fetch the full row payload for the keys selected in this page. */
+    private static Page readUnionPage(Connection c, String sql, List<Object> params, int limit) throws SQLException {
+        List<LogKey> keys = new ArrayList<>();
+        try (PreparedStatement ps = c.prepareStatement(sql)) {
+            bind(ps, params);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) keys.add(new LogKey(rs.getInt(1), rs.getLong(2), Category.values()[rs.getInt(3)]));
+            }
         }
-        return new Page(merged, null);
+        Cursor next = null;
+        if (keys.size() > limit) {
+            keys.removeLast();
+            LogKey last = keys.getLast();
+            next = new Cursor(last.time(), last.id(), last.category().ordinal());
+        }
+        Map<Category, List<Long>> idsByCategory = new EnumMap<>(Category.class);
+        for (LogKey key : keys) idsByCategory.computeIfAbsent(key.category(), ignored -> new ArrayList<>()).add(key.id());
+        Map<LogKey, LogEntry> entries = new HashMap<>();
+        for (var group : idsByCategory.entrySet()) {
+            Category category = group.getKey();
+            List<Long> ids = group.getValue();
+            try (PreparedStatement ps = c.prepareStatement(selectFor(category)
+                    + " WHERE b.id IN (" + placeholders(ids.size()) + ")")) {
+                for (int i = 0; i < ids.size(); i++) ps.setLong(i + 1, ids.get(i));
+                try (ResultSet rs = ps.executeQuery()) {
+                    for (LogEntry row : readFor(category, rs, ids.size())) {
+                        entries.put(new LogKey(row.time(), row.id(), category), row);
+                    }
+                }
+            }
+        }
+        List<LogEntry> page = new ArrayList<>(keys.size());
+        for (LogKey key : keys) {
+            LogEntry row = entries.get(key);
+            if (row != null) page.add(row);
+        }
+        return new Page(List.copyOf(page), next);
     }
 
     private List<LogEntry> queryCategory(Connection c, LogQuery query, Origin origin, @Nullable Cursor cursor,
@@ -161,19 +214,33 @@ public final class QueryCompiler {
         int total = 0;
         for (Category cat : categoriesOf(query)) {
             if (total >= cap) break;
-            Where where = where(c, query, origin, null, cat);
-            if (where == null) continue;
-            int remaining = cap - total;
-            String sql = "SELECT COUNT(*) FROM (SELECT 1 FROM " + Migrations.table(cat.table()) + " b" + where.sql
-                    + " LIMIT " + remaining + ") t";
-            try (PreparedStatement ps = c.prepareStatement(sql)) {
-                bind(ps, where.params);
-                try (ResultSet rs = ps.executeQuery()) {
-                    if (rs.next()) total += rs.getInt(1);
-                }
+            total += countCategory(c, query, origin, cat, cap - total);
+        }
+        return total;
+    }
+
+    /** Counts per category for explicit count queries, with an independent cap in each category. */
+    public Map<Category, Integer> countsByCategory(Connection c, LogQuery query, Origin origin, int cap)
+            throws SQLException, QuerySyntaxException {
+        Map<Category, Integer> counts = new LinkedHashMap<>();
+        for (Category category : categoriesOf(query)) {
+            counts.put(category, countCategory(c, query, origin, category, cap));
+        }
+        return counts;
+    }
+
+    private int countCategory(Connection c, LogQuery query, Origin origin, Category category, int cap)
+            throws SQLException, QuerySyntaxException {
+        Where filter = where(c, query, origin, null, category);
+        if (filter == null) return 0;
+        String sql = "SELECT COUNT(*) FROM (SELECT 1 FROM " + Migrations.table(category.table()) + " b" + filter.sql
+                + " LIMIT " + cap + ") t";
+        try (PreparedStatement ps = c.prepareStatement(sql)) {
+            bind(ps, filter.params);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? rs.getInt(1) : 0;
             }
         }
-        return Math.min(total, cap);
     }
 
     /**
@@ -206,6 +273,22 @@ public final class QueryCompiler {
             bind(ps, where.params);
             try (ResultSet rs = ps.executeQuery()) {
                 return ContainerStore.read(rs, max + 1);
+            }
+        }
+    }
+
+    /** Text edits to replay, oldest first. Placement and destruction remain block rollback operations. */
+    public List<SignEntry> forSignChange(Connection c, LogQuery query, Origin origin, boolean rolledBack, int max)
+            throws SQLException, QuerySyntaxException {
+        Where where = where(c, query, origin, null, Category.SIGN);
+        if (where == null) return List.of();
+        String sql = SignStore.SELECT + where.sql + (where.sql.isEmpty() ? " WHERE " : " AND ")
+                + "b.action = " + Action.SIGN_EDIT.id() + " AND (b.flags & 1) = " + (rolledBack ? 1 : 0)
+                + " ORDER BY b.time ASC, b.id ASC LIMIT " + (max + 1);
+        try (PreparedStatement ps = c.prepareStatement(sql)) {
+            bind(ps, where.params);
+            try (ResultSet rs = ps.executeQuery()) {
+                return SignStore.read(rs, max + 1);
             }
         }
     }
@@ -271,37 +354,29 @@ public final class QueryCompiler {
         }
 
         if (q.keyword() != null) {
-            String like = "%" + escapeLike(q.keyword().toLowerCase(Locale.ROOT)) + "%";
-            if (cat == Category.CHAT || cat == Category.COMMAND) {
-                conditions.add("LOWER(b.message) LIKE ? ESCAPE '\\'");
-                params.add(like);
-            } else if (cat == Category.SIGN) {
-                conditions.add("(LOWER(b.old_text) LIKE ? ESCAPE '\\' OR LOWER(b.new_text) LIKE ? ESCAPE '\\')");
-                params.add(like);
-                params.add(like);
-            } else {
-                return null;
-            }
+            if (!KeywordSearch.supported(cat)) return null;
+            conditions.add(KeywordSearch.predicate(c, cat, q.keyword(), sqliteFulltext, q.hasTime(), params));
         }
 
         if (q.fromSec() > 0) {
             conditions.add("b.time >= ?");
-            params.add((int) q.fromSec());
+            params.add(q.fromSec());
         }
         if (q.toSec() > 0) {
             conditions.add("b.time <= ?");
-            params.add((int) q.toSec());
+            params.add(q.toSec());
         }
 
         // Space: an explicit world wins, otherwise the radius decides which world applies
         Radius radius = q.radius();
-        Origin centre = q.at() != null
-                ? new Origin(q.world() != null ? q.world() : origin.world(), q.at()[0], q.at()[1], q.at()[2])
+        int[] at = q.at();
+        Origin centre = at != null
+                ? new Origin(q.world() != null ? q.world() : origin.world(), at[0], at[1], at[2])
                 : origin;
         String worldName = q.world();
         switch (radius.kind()) {
             case CUBE, CHUNK -> {
-                if (q.at() == null && !origin.hasWorld()) throw new QuerySyntaxException("need-position", q.canonical());
+                if (at == null && !origin.hasWorld()) throw new QuerySyntaxException("need-position", q.canonical());
                 if (worldName == null) worldName = centre.world();
             }
             case WORLD -> {
@@ -322,14 +397,14 @@ public final class QueryCompiler {
             case CUBE -> {
                 int r = radius.size();
                 conditions.add("b.x BETWEEN ? AND ?");
-                params.add(centre.x() - r);
-                params.add(centre.x() + r);
+                params.add((long) centre.x() - r);
+                params.add((long) centre.x() + r);
                 conditions.add("b.z BETWEEN ? AND ?");
-                params.add(centre.z() - r);
-                params.add(centre.z() + r);
+                params.add((long) centre.z() - r);
+                params.add((long) centre.z() + r);
                 conditions.add("b.y BETWEEN ? AND ?");
-                params.add(centre.y() - r);
-                params.add(centre.y() + r);
+                params.add((long) centre.y() - r);
+                params.add((long) centre.y() + r);
             }
             case CHUNK -> {
                 int minX = Math.floorDiv(centre.x(), 16) * 16;
@@ -365,10 +440,6 @@ public final class QueryCompiler {
         StringJoiner join = new StringJoiner(" AND ", " WHERE ", "");
         conditions.forEach(join::add);
         return new Where(join.toString(), params);
-    }
-
-    private static String escapeLike(String s) {
-        return s.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_");
     }
 
     private static void bind(PreparedStatement ps, List<Object> params) throws SQLException {

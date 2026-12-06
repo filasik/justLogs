@@ -46,7 +46,7 @@ public final class Migrations {
     /** Frozen column group of v1 fact tables: position of the event. */
     private static final String POS = "world_id {U16} NOT NULL, x INT NOT NULL, y {I16} NOT NULL, z INT NOT NULL";
 
-    private static final List<Version> VERSIONS = List.of(v1(), v2(), v3());
+    private static final List<Version> VERSIONS = List.of(v1(), v2(), v3(), v4());
 
     private static Version v1() {
         List<String> s = new ArrayList<>();
@@ -176,6 +176,17 @@ public final class Migrations {
         s.add("CREATE TABLE {P}rollback_crows (rollback_id {U32} NOT NULL, container_id {U64} NOT NULL,"
                 + " PRIMARY KEY (rollback_id, container_id)){TBL_NOROWID}");
         return new Version(List.copyOf(s), false);
+    }
+
+    /** v4: references to log rows of categories added after block and container undo. */
+    private static Version v4() {
+        List<String> sql = new ArrayList<>();
+        sql.add("CREATE TABLE {P}rollback_extra_rows (rollback_id {U32} NOT NULL,"
+                + " category VARCHAR(16) NOT NULL, row_id {U64} NOT NULL,"
+                + " PRIMARY KEY (rollback_id, category, row_id)){TBL_NOROWID}");
+        sql.add("CREATE TABLE {P}spool_applied (segment VARCHAR(160) PRIMARY KEY){TBL}");
+        sql.addAll(KeywordSearch.sqliteMigrationStatements());
+        return new Version(List.copyOf(sql), false);
     }
 
     public static int latestVersion() {
