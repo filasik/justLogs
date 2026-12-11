@@ -46,7 +46,7 @@ Example: `/jo rollback u:Griefer t:2h r:30 #preview`
 
 ## Compatibility
 
-- Paper and Purpur on Minecraft 26.3 (compiled against Paper API 1.21.1).
+- Paper and Purpur on Minecraft 26.4 (compiled against Paper API 1.21.1).
 - Folia 26.3 (`folia-supported: true`): block, container and sign rollback, restore, undo and previews tested across independent regions.
 - Storage: SQLite (default, with FTS5 full-text indexes) and MariaDB / MySQL (tested on MariaDB 11.4).
 

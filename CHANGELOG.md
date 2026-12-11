@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.5.1 - 2026-12-11
+- Adds support for Minecraft 26.4 (Paper, Purpur and Folia). The plugin still compiles against Paper API 1.21.1 and runs on 1.21.1 or newer; the CI smoke test now starts a Paper 26.4 server.
+
 ## 0.5.0 - 2026-12-06
 - Signs (`a:sign`):
   - Logs sign placements (`sign-place`) and breaks (`sign-break`) in addition to text edits (`sign-edit`) on both front and back sides.

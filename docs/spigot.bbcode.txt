@@ -45,7 +45,7 @@ Everything is in [ICODE]plugins/JustLogs/config.yml[/ICODE] and commented: [ICOD
 [/LIST]
 
 [SIZE=5][B]Compatibility[/B][/SIZE]
-Paper / Purpur / Folia, Minecraft 26.3 (compiled against Paper API 1.21.1). Block, container and sign rollback, restore, undo and previews were tested across independent regions on Folia 26.3. Storage: SQLite (default) and MariaDB / MySQL (tested on MariaDB 11.4). The first start needs internet access: database drivers are downloaded once from Maven Central.
+Paper / Purpur / Folia, Minecraft 26.4 (compiled against Paper API 1.21.1). Block, container and sign rollback, restore, undo and previews were tested across independent regions on Folia 26.3. Storage: SQLite (default) and MariaDB / MySQL (tested on MariaDB 11.4). The first start needs internet access: database drivers are downloaded once from Maven Central.
 
 [SIZE=5][B]Support[/B][/SIZE]
 Wiki: https://github.com/filasik/justLogs/wiki

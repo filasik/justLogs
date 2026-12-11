@@ -51,7 +51,7 @@ Everything is in `plugins/JustLogs/config.yml` and commented: `logging.*` switch
 
 ## Compatibility
 - Paper, Purpur and Folia (`folia-supported: true`). Block, container and sign rollback, restore, undo and previews were tested across independent regions on Folia 26.3.
-- Minecraft: 26.3 (compiled against the Paper 1.21.1 API)
+- Minecraft: 26.4 (compiled against the Paper 1.21.1 API)
 - Storage: SQLite (default) and MariaDB / MySQL (tested on MariaDB 11.4)
 - The first start needs internet access: database drivers are downloaded once from Maven Central
 
