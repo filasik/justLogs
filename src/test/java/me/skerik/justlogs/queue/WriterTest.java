@@ -5,10 +5,13 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.lang.reflect.Proxy;
 import java.nio.file.Path;
+import java.sql.Connection;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.logging.Logger;
 import me.skerik.justlogs.model.Action;
 import me.skerik.justlogs.model.Actor;
@@ -183,5 +186,104 @@ class WriterTest {
         assertFalse(small.offer(normal), "everything is dropped at twice the limit");
         assertEquals(2, small.dropped());
         assertEquals(20, small.size());
+    }
+
+    @Test
+    void steadyTrafficCoalescesIntoBatchesInsteadOfFlushingEveryRecord() throws Exception {
+        writer.stop(false, 2000);
+        BatchWriter paced = new BatchWriter(queue, db, new IdCache(DbConfig.Dialect.SQLITE, ""), new BlockStore(),
+                120, 100, Logger.getLogger("test"));
+        paced.start();
+        try {
+            for (int i = 0; i < 20; i++) {
+                queue.offer(record("Notch", i));
+                Thread.sleep(15);
+            }
+            paced.flushAll().get(5, TimeUnit.SECONDS);
+            assertEquals(20, rows("jl_block"));
+            assertEquals(20, paced.written());
+            assertTrue(paced.flushes() <= 8,
+                    "expected steady trickle to coalesce into a few batches, got " + paced.flushes());
+        } finally {
+            paced.stop(false, 2000);
+        }
+    }
+
+    @Test
+    void flushAllWakesPacedWriterImmediatelyAndDoesNotHoldSqliteWriteLock() throws Exception {
+        writer.stop(false, 2000);
+        BatchWriter slow = new BatchWriter(queue, db, new IdCache(DbConfig.Dialect.SQLITE, ""), new BlockStore(),
+                5_000, 100, Logger.getLogger("test"));
+        slow.start();
+        try {
+            queue.offer(record("Notch", 1));
+            slow.flushAll().get(2, TimeUnit.SECONDS);
+            assertEquals(1, rows("jl_block"));
+
+            // While the writer is parked for its 5s flush interval, another connection must still be able to write.
+            var purged = db.call(c -> Purger.purge(c, new IdCache(DbConfig.Dialect.SQLITE, ""),
+                    DbConfig.Dialect.SQLITE, 500, List.of(), null, false));
+            assertEquals(0, purged.deleted());
+
+            long started = System.nanoTime();
+            for (int i = 2; i <= 6; i++) queue.offer(record("Notch", i));
+            slow.flushAll().get(2, TimeUnit.SECONDS);
+            long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
+            assertEquals(6, rows("jl_block"));
+            assertTrue(elapsedMs < 1_500, "flushAll should wake a paced writer immediately, took " + elapsedMs + " ms");
+        } finally {
+            slow.stop(false, 2000);
+        }
+    }
+
+    @Test
+    void ramBatchesSkipSpoolReceiptsAndExplicitCommitModeAvoidsAutoCommitToggles() throws Exception {
+        writer.stop(false, 2000);
+        BatchWriter manual = new BatchWriter(new LogQueue(100), db, new IdCache(DbConfig.Dialect.SQLITE, ""),
+                new BlockStore(), 1000, 100, Logger.getLogger("test"));
+        AtomicInteger setAutoCommitCalls = new AtomicInteger();
+        AtomicInteger commitCalls = new AtomicInteger();
+        AtomicInteger spoolReceiptSqlCalls = new AtomicInteger();
+
+        try (Connection raw = db.openDedicated()) {
+            raw.setAutoCommit(false);
+            Connection proxy = (Connection) Proxy.newProxyInstance(Connection.class.getClassLoader(),
+                    new Class<?>[] {Connection.class}, (ignored, method, args) -> {
+                        switch (method.getName()) {
+                            case "setAutoCommit" -> setAutoCommitCalls.incrementAndGet();
+                            case "commit" -> commitCalls.incrementAndGet();
+                            case "prepareStatement" -> {
+                                if (args != null && args.length > 0 && String.valueOf(args[0]).contains("spool_applied")) {
+                                    spoolReceiptSqlCalls.incrementAndGet();
+                                }
+                            }
+                            default -> {
+                            }
+                        }
+                        try {
+                            return method.invoke(raw, args);
+                        } catch (java.lang.reflect.InvocationTargetException e) {
+                            throw e.getTargetException();
+                        }
+                    });
+
+            // Two normal RAM batches: no setAutoCommit toggling, no jl_spool_applied SQL, one commit each.
+            manual.write(proxy, List.of(record("Notch", 1), record("Notch", 2)), null);
+            manual.write(proxy, List.of(record("Notch", 3), record("Notch", 4)), null);
+            assertEquals(0, setAutoCommitCalls.get(), "explicit-commit writer must not toggle autocommit per batch");
+            assertEquals(2, commitCalls.get(), "each RAM batch should commit once");
+            assertEquals(0, spoolReceiptSqlCalls.get(), "RAM batches must not touch jl_spool_applied");
+
+            // Spooled replay still uses jl_spool_applied, prevents duplicate replay, and commits receipt cleanup.
+            manual.write(proxy, List.of(record("Notch", 5)), "spool-test.bin");
+            manual.write(proxy, List.of(record("Notch", 5)), "spool-test.bin");
+            manual.removeReceipt(proxy, "spool-test.bin");
+            assertEquals(0, setAutoCommitCalls.get());
+            assertEquals(5, commitCalls.get());
+            assertTrue(spoolReceiptSqlCalls.get() >= 4);
+        }
+
+        assertEquals(5, rows("jl_block"));
+        assertEquals(0, rows("jl_spool_applied"));
     }
 }

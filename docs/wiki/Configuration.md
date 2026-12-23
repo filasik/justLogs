@@ -8,7 +8,7 @@ Most values reload with `/jo reload`. **Storage settings, queue sizes and comman
 
 | Option | Default | Description |
 |---|---|---|
-| `config-version` | `7` | Format version. **Don't change it.** It drives the automatic config update. |
+| `config-version` | `8` | Format version. **Don't change it.** It drives the automatic config update. |
 | `locale` | `en` | Language of player-facing messages: `en` or `cs` (or your own, see [Messages and Translations](Messages-and-Translations)). |
 | `update-check` | `true` | Check GitHub releases for a newer version at startup and every 12 hours. Players with `justlogs.notify` are told when they join. |
 | `command.aliases` | `[jo, jlogs]` | Short names for `/justlogs`. Restart required. Remove one if another plugin already owns it. |
@@ -58,7 +58,7 @@ Records are collected in memory and written in batches by one background thread.
 
 | Option | Default | Description |
 |---|---|---|
-| `flush-interval-ms` | `250` | How often the writer flushes |
+| `flush-interval-ms` | `1000` | How often the writer flushes (lookups, inspect and rollbacks wake it immediately) |
 | `batch-size` | `2000` | Rows per batch |
 | `max-size` | `500000` | When the database can't keep up, low-value records (fluid flow, clicks) are dropped at this size and everything at twice this size. `/jo status` shows the dropped count. |
 | `shutdown-timeout-seconds` | `30` | On shutdown the remaining records are written, for at most this long |
@@ -112,7 +112,7 @@ Restart required after changes. See [Storage](Storage) for more.
 ## Full default file
 
 ```yaml
-config-version: 7
+config-version: 8
 locale: en
 update-check: true
 command:
@@ -153,7 +153,7 @@ logging:
   worlds-blacklist: []
 
 queue:
-  flush-interval-ms: 250
+  flush-interval-ms: 1000
   batch-size: 2000
   max-size: 500000
   shutdown-timeout-seconds: 30

@@ -43,9 +43,7 @@ public final class Database implements AutoCloseable {
                 hc.setDriverClassName("org.sqlite.JDBC");
             }
             case MARIADB -> {
-                hc.setJdbcUrl("jdbc:mariadb://" + config.host() + ":" + config.port() + "/" + config.database()
-                        + "?useUnicode=true&characterEncoding=utf8"
-                        + (config.sslMode().isBlank() ? "" : "&sslMode=" + config.sslMode()));
+                hc.setJdbcUrl(mariadbJdbcUrl(config));
                 hc.setUsername(config.user());
                 hc.setPassword(config.password());
                 hc.setDriverClassName("org.mariadb.jdbc.Driver");
@@ -66,6 +64,16 @@ public final class Database implements AutoCloseable {
 
     public DbConfig.Dialect dialect() {
         return config.dialect();
+    }
+
+    /**
+     * MariaDB uses {@code COM_STMT_BULK_EXECUTE} ahead of rewrite; MySQL ignores bulk and rewrites batched inserts
+     * into multi-row {@code INSERT ... VALUES (...), (...)}.
+     */
+    static String mariadbJdbcUrl(DbConfig config) {
+        return "jdbc:mariadb://" + config.host() + ":" + config.port() + "/" + config.database()
+                + "?useUnicode=true&characterEncoding=utf8&rewriteBatchedStatements=true"
+                + (config.sslMode().isBlank() ? "" : "&sslMode=" + config.sslMode());
     }
 
     /** Runs on the DB executor; the future fails with the SQLException (wrapped) on error. */

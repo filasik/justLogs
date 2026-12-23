@@ -82,7 +82,7 @@ public record Settings(
                         c.getBoolean("logging.entity-kills", true), c.getBoolean("logging.player-deaths", true),
                         c.getBoolean("logging.hanging", true), c.getBoolean("logging.vehicles", true),
                         new HashSet<>(c.getStringList("logging.worlds-blacklist"))),
-                new Queue(bounded(c, "queue.flush-interval-ms", 50, 10_000, 250, log),
+                new Queue(bounded(c, "queue.flush-interval-ms", 50, 10_000, 1000, log),
                         bounded(c, "queue.batch-size", 100, 50_000, 2000, log),
                         bounded(c, "queue.max-size", 10_000, 10_000_000, 500_000, log),
                         bounded(c, "queue.shutdown-timeout-seconds", 1, 600, 30, log)),

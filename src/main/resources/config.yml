@@ -89,7 +89,8 @@ logging:
 
 queue:
   # Log records are collected in memory and written in batches by one background thread.
-  flush-interval-ms: 250
+  # Lookups, inspect and rollbacks wake the writer immediately regardless of flush-interval-ms.
+  flush-interval-ms: 1000
   batch-size: 2000
   # When the database cannot keep up, fluid flow and clicks are dropped at this size and everything at twice this size.
   max-size: 500000

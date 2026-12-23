@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.5.2 - 2026-12-23
+- Significantly reduces MariaDB/MySQL write-path load and CPU/IO overhead:
+  - Enables `rewriteBatchedStatements=true` on MariaDB/MySQL connections so MySQL rewrites batched inserts into multi-row `INSERT` statements (MariaDB continues using its binary bulk protocol).
+  - Stops writing and deleting `jl_spool_applied` receipts on normal in-memory batches (receipts remain active for disk spool replay after outages or restarts), removing three extra SQL queries and a second commit per batch.
+  - Keeps the dedicated MariaDB/MySQL writer connection in explicit-commit mode (`autocommit=0`) across batches to eliminate two `SET autocommit` round-trips per flush, while SQLite keeps auto-commit between flushes so it never holds an idle write lock.
+  - Paces partial flushes in `BatchWriter` so steady traffic coalesces across `queue.flush-interval-ms` instead of looping on tiny micro-batches; full batches, lookups/inspect/rollbacks (`flushAll()`), spool replay and shutdown still drain immediately.
+  - Raises the default `queue.flush-interval-ms` for new configs from `250` to `1000` ms (existing configs keep their current value and can be changed live with `/jo reload`).
+
 ## 0.5.1 - 2026-12-11
 - Adds support for Minecraft 26.4 (Paper, Purpur and Folia). The plugin still compiles against Paper API 1.21.1 and runs on 1.21.1 or newer; the CI smoke test now starts a Paper 26.4 server.
 

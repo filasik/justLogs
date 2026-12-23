@@ -6,8 +6,6 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Objects;
-import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.TimeUnit;
@@ -34,15 +32,16 @@ import me.skerik.justlogs.model.LogRecord;
 import me.skerik.justlogs.storage.BlockStore;
 import me.skerik.justlogs.storage.ContainerStore;
 import me.skerik.justlogs.storage.Database;
+import me.skerik.justlogs.storage.DbConfig;
 import me.skerik.justlogs.storage.IdCache;
 import me.skerik.justlogs.storage.Migrations;
 import org.jspecify.annotations.Nullable;
 
 /**
- * The only thread that writes log rows. Drains the {@link LogQueue} every flush interval (or at once while it is
- * non-empty), resolves dictionary ids, and inserts each batch in one transaction on its own connection. When the
- * database is down the batch stays in memory and the write is retried with an exponential back-off (1 s up to 60 s);
- * the queue limits protect memory in the meantime.
+ * The only thread that writes log rows. Drains the {@link LogQueue} every flush interval (or immediately while a full
+ * batch, flush waiter, spool replay or shutdown drain is pending), resolves dictionary ids, and inserts each batch in
+ * one transaction on its own connection. When the database is down the batch stays in memory or spills to the
+ * {@link Spool} and the write is retried with an exponential back-off (1 s up to 60 s).
  */
 public final class BatchWriter {
 
@@ -57,19 +56,13 @@ public final class BatchWriter {
 
     private static final class Pending {
         private final List<LogRecord> records = new ArrayList<>();
-        private @Nullable String receipt;
 
         boolean isEmpty() {
             return records.isEmpty();
         }
 
-        String receipt() {
-            return Objects.requireNonNull(receipt);
-        }
-
         void clear() {
             records.clear();
-            receipt = null;
         }
     }
 
@@ -90,6 +83,7 @@ public final class BatchWriter {
     private final ConcurrentLinkedQueue<Waiter> waiters = new ConcurrentLinkedQueue<>();
     private final AtomicLong written = new AtomicLong();
     private final AtomicLong writtenThisRun = new AtomicLong();
+    private final AtomicLong flushes = new AtomicLong();
     private volatile boolean startupReplayed;
     private volatile int flushIntervalMs;
     private volatile int batchSize;
@@ -207,6 +201,10 @@ public final class BatchWriter {
         return written.get();
     }
 
+    long flushes() {
+        return flushes.get();
+    }
+
     private void wake() {
         Thread t = thread;
         if (t != null) LockSupport.unpark(t);
@@ -245,6 +243,9 @@ public final class BatchWriter {
                     if (conn == null) {
                         conn = db.openDedicated();
                         ids.preload(conn);
+                        // Keep MariaDB/MySQL in explicit-commit mode to avoid two SET autocommit round-trips per batch.
+                        // SQLite stays in auto-commit between batches so commit() does not immediately start BEGIN IMMEDIATE.
+                        if (db.dialect() == DbConfig.Dialect.MARIADB) conn.setAutoCommit(false);
                     }
                     long started = System.nanoTime();
                     int completed = batch.size();
@@ -262,8 +263,7 @@ public final class BatchWriter {
                         if (!spool.hasPreviousRun()) startupReplayed = true;
                         if (!spooled.fromPreviousRun()) writtenThisRun.addAndGet(batch.size());
                     } else {
-                        write(conn, batch, pending.receipt());
-                        removeReceipt(conn, pending.receipt());
+                        write(conn, batch, null);
                         writtenThisRun.addAndGet(batch.size());
                         pending.clear();
                         pendingRecords = 0;
@@ -272,9 +272,13 @@ public final class BatchWriter {
                     throughput.record(completed, now);
                     lastFlushMillis = (System.nanoTime() - started) / 1_000_000;
                     written.addAndGet(completed);
+                    flushes.incrementAndGet();
                     lastError = null;
                     backoffMs = 1000;
                     completeWaiters();
+                    if (running && shouldPace()) {
+                        LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(flushIntervalMs));
+                    }
                 } catch (SQLException | RuntimeException e) {
                     lastError = String.valueOf(e.getMessage());
                     log.log(Level.WARNING, "Cannot write " + batch.size() + " log records, retrying in "
@@ -302,7 +306,7 @@ public final class BatchWriter {
         while (running && !Thread.currentThread().isInterrupted()) {
             long remaining = deadline - System.nanoTime();
             if (remaining <= 0) return;
-            long slice = Math.min(remaining, TimeUnit.MILLISECONDS.toNanos(Math.max(10, flushIntervalMs)));
+            long slice = Math.min(remaining, TimeUnit.MILLISECONDS.toNanos(Math.min(Math.max(10, flushIntervalMs), 1000)));
             LockSupport.parkNanos(slice);
             if (!running || Thread.currentThread().isInterrupted()) return;
             if (canSpill && (!pending.isEmpty() || queue.size() > 0)) {
@@ -311,31 +315,49 @@ public final class BatchWriter {
         }
     }
 
+    private boolean shouldPace() {
+        return waiters.isEmpty()
+                && queue.size() < batchSize
+                && (spool == null || !spool.hasPending());
+    }
+
     private void drainTo(Pending pending) {
-        int count = queue.drainTo(pending.records, batchSize);
-        if (count != 0) pending.receipt = spool == null ? UUID.randomUUID().toString() : spool.nextSegment();
-        pendingRecords = count;
+        pendingRecords = queue.drainTo(pending.records, batchSize);
     }
 
     private boolean spillToDisk(Pending pending) {
         if (spool == null) return false;
         if (pending.isEmpty()) drainTo(pending);
         while (!pending.isEmpty()) {
-            if (!spool.write(pending.receipt(), pending.records)) return false;
+            if (!spool.write(pending.records)) return false;
             pending.clear();
             drainTo(pending);
         }
         return true;
     }
 
-    private void write(Connection conn, List<LogRecord> batch, String receipt) throws SQLException {
-        Database.transaction(conn, tx -> {
-            if (reserveReceipt(tx, receipt)) writeRows(tx, batch);
-            return null;
-        });
+    void write(Connection conn, List<LogRecord> batch, @Nullable String receipt) throws SQLException {
+        if (conn.getAutoCommit()) {
+            Database.transaction(conn, tx -> {
+                if (receipt == null || reserveReceipt(tx, receipt)) writeRows(tx, batch);
+                return null;
+            });
+            return;
+        }
+        try {
+            if (receipt == null || reserveReceipt(conn, receipt)) writeRows(conn, batch);
+            conn.commit();
+        } catch (SQLException | RuntimeException e) {
+            try {
+                conn.rollback();
+            } catch (SQLException suppressed) {
+                e.addSuppressed(suppressed);
+            }
+            throw e;
+        }
     }
 
-    /** The receipt and all fact rows commit together so a retry after an ambiguous commit cannot duplicate rows. */
+    /** The receipt and all fact rows commit together so a spooled segment cannot duplicate rows on replay. */
     private boolean reserveReceipt(Connection conn, String receipt) throws SQLException {
         String table = Migrations.table("spool_applied");
         try (PreparedStatement ps = conn.prepareStatement("SELECT 1 FROM " + table + " WHERE segment = ?")) {
@@ -351,13 +373,23 @@ public final class BatchWriter {
         }
     }
 
-    private void removeReceipt(Connection conn, String receipt) {
+    void removeReceipt(Connection conn, String receipt) {
         try (PreparedStatement ps = conn.prepareStatement("DELETE FROM " + Migrations.table("spool_applied")
                 + " WHERE segment = ?")) {
             ps.setString(1, receipt);
             ps.executeUpdate();
+            if (!conn.getAutoCommit()) conn.commit();
         } catch (SQLException e) {
+            rollbackQuietly(conn);
             log.log(Level.WARNING, "Cannot remove completed spool receipt " + receipt, e);
+        }
+    }
+
+    private static void rollbackQuietly(Connection conn) {
+        try {
+            if (!conn.getAutoCommit()) conn.rollback();
+        } catch (SQLException ignored) {
+            // nothing useful to do
         }
     }
 
